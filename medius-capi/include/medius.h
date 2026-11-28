@@ -618,7 +618,8 @@ typedef uint8_t MediusClipState;
 // The cloned device's primary kind, from its HID report descriptors and Boot declarations.
 //
 // A device with both kinds reads keyboard if it has a full key bitmap (unless it declares Boot for
-// both) or declares Boot for its keyboard only. Otherwise it reads mouse.
+// both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no full key bitmap
+// and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard), kept per device.
 enum MediusDeviceKind
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint8_t
