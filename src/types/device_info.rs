@@ -7,7 +7,8 @@ use crate::protocol::opcode::{DI_HAS_BOS, DI_HAS_SERIAL};
 /// Cloned device's primary kind, from its HID report descriptors and Boot declarations (§4.3).
 ///
 /// A device with both kinds reads keyboard if it has a full key bitmap (unless it declares Boot for
-/// both) or declares Boot for its keyboard only. Otherwise it reads mouse.
+/// both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no full key bitmap
+/// and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard), kept per device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DeviceKind {
     /// Neither a mouse nor a keyboard (e.g. a vendor-class pad with no HID interface), or nothing

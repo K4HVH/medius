@@ -66,8 +66,8 @@ class Status(IntEnum):
 
 
 class DeviceKind(IntEnum):
-    """The cloned device's primary kind, from its HID report descriptors and Boot declarations
-    (UNKNOWN also with nothing cloned)."""
+    """The cloned device's primary kind, from its HID report descriptors and Boot declarations, or
+    from its first use where those can't decide (UNKNOWN also with nothing cloned)."""
 
     UNKNOWN = 0
     KEYBOARD = 1
