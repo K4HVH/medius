@@ -9,8 +9,8 @@ use crate::protocol::opcode::{
     DI_HAS_SERIAL, KBC_CONSUMER, KBC_NKRO, KBC_REPORT_ID, KBC_SYSTEM, LOCK_AXIS_PAN, LOCK_CLS_AXIS,
     LOCK_CLS_BTN, LOCK_CLS_KEY, LOCK_CLS_MEDIA, LOCK_DIR_AGAINST, LOCK_DIR_BOTH, LOCK_DIR_NEG,
     LOCK_DIR_POS, LOCK_DIR_WITH, LOCK_ID_ALL, LOCK_SCALE_BLOCK, LOCK_SCALE_PASS, MAX_BUTTONS,
-    OPT_BEARING, OPT_EMIT, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_NAME, OPT_RENDER, OPT_SPREAD,
-    Q_FIRMWARE, RATE_CONFIDENT, RST_F_NVS,
+    OPT_BEARING, OPT_EMIT, OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_NAME, OPT_RENDER,
+    OPT_SPREAD, Q_FIRMWARE, RATE_CONFIDENT, RST_F_NVS,
 };
 use crate::protocol::opcode::{
     CATCH_CLS_ANY, CATCH_CLS_CONTROL, CATCH_CLS_EMIT, CATCH_CLS_HID_IN, CATCH_CLS_HID_OUT,
@@ -70,6 +70,7 @@ struct State {
     // A real box arms this off native motion, so the mock starts unarmed.
     render_ready: bool,
     spread_percent: u16,
+    exact_poll: bool,
     // Learned off MOVE arrivals, in microseconds; 0 until enough arrive, as every session starts.
     spread_learned_us: u32,
     emit_force_hz: Option<u16>,
@@ -411,6 +412,7 @@ impl Default for State {
             render_full: false,
             render_ready: false,
             spread_percent: 100,
+            exact_poll: true,
             spread_learned_us: 0,
             emit_force_hz: None,
             advertised_hz: 0,
@@ -899,6 +901,7 @@ impl State {
         self.render_mode = RenderMode::Despiked;
         self.render_full = false;
         self.spread_percent = 100;
+        self.exact_poll = true;
         self.patches.clear();
         self.patch_presented.clear();
         self.patch_refused = false;
@@ -1279,6 +1282,7 @@ impl State {
             (Some(OPT_SPREAD), [lo, hi, ..]) => {
                 self.spread_percent = u16::from_le_bytes([*lo, *hi]);
             }
+            (Some(OPT_EXACT_POLL), [on, ..]) => self.exact_poll = *on != 0,
             (Some(OPT_NAME), name) => {
                 self.version.name = String::from_utf8_lossy(name).into_owned()
             }
@@ -1539,6 +1543,10 @@ fn options_spread_payload(percent: u16, learned_us: u32) -> Vec<u8> {
     p.extend_from_slice(&percent.to_le_bytes());
     p.extend_from_slice(&span.to_le_bytes());
     p
+}
+
+fn options_exact_poll_payload(on: bool) -> Vec<u8> {
+    vec![9u8, OPT_EXACT_POLL, on as u8]
 }
 
 fn clip_status_payload(c: &ClipStatus, cfg: &ClipSettings, packets: &PacketTriggers) -> Vec<u8> {
@@ -2104,6 +2112,12 @@ impl MockBox {
                                 FrameType::Resp,
                                 seq,
                                 &options_spread_payload(st.spread_percent, st.spread_learned_us),
+                            )
+                            .expect("resp fits"),
+                            Some(OPT_EXACT_POLL) => encode(
+                                FrameType::Resp,
+                                seq,
+                                &options_exact_poll_payload(st.exact_poll),
                             )
                             .expect("resp fits"),
                             _ => Vec::new(),

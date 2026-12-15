@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::protocol::opcode::{
-    OPT_BEARING, OPT_EMIT, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD, Q_CAPS, Q_CATCH,
-    Q_DEVICE_INFO, Q_HEALTH, Q_LOCKS, Q_RATE, Q_STATS, Q_VERSION,
+    OPT_BEARING, OPT_EMIT, OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD,
+    Q_CAPS, Q_CATCH, Q_DEVICE_INFO, Q_HEALTH, Q_LOCKS, Q_RATE, Q_STATS, Q_VERSION,
 };
 use crate::protocol::{Resp, parse_resp};
 use crate::types::{
@@ -147,6 +147,16 @@ impl Device {
         let payload = self.link.query_option(OPT_SPREAD)?;
         match parse_resp(&payload) {
             Some(Resp::Spread(s)) => Ok(s),
+            _ => Err(Error::NoReply),
+        }
+    }
+
+    /// Whether the box polls the real device in step with the PC's reads (§4.14); `false` polls it
+    /// every frame without waiting for the PC.
+    pub fn query_exact_polling(&self) -> Result<bool> {
+        let payload = self.link.query_option(OPT_EXACT_POLL)?;
+        match parse_resp(&payload) {
+            Some(Resp::ExactPolling(on)) => Ok(on),
             _ => Err(Error::NoReply),
         }
     }

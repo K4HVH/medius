@@ -1,7 +1,7 @@
 use super::opcode::{
     CLIP_PKT_TRIG_HDR, INJ_MOTION_CURSOR, INJ_MOTION_PAN, INJ_MOTION_WHEEL, OPT_BEARING, OPT_EMIT,
-    OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_NAME, OPT_RENDER, OPT_SPREAD, PATCH_APPLY, PATCH_CLEAR,
-    XFER_REQ_HDR,
+    OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_NAME, OPT_RENDER, OPT_SPREAD, PATCH_APPLY,
+    PATCH_CLEAR, XFER_REQ_HDR,
 };
 use crate::types::{Direction, Setup};
 
@@ -87,6 +87,12 @@ pub fn spread_payload(percent: u16) -> [u8; 3] {
     let p = percent.to_le_bytes();
     [OPT_SPREAD, p[0], p[1]]
 }
+
+/// `OPTION(EXACT_POLL)` (§3.10): `[id=7][on u8]`; 1 = poll the real device in step with the PC's reads, 0 = every frame without waiting for the PC.
+pub fn exact_poll_payload(on: bool) -> [u8; 2] {
+    [OPT_EXACT_POLL, on as u8]
+}
+
 /// `CLIP_CTRL` engine verb (§3.11): `[op]` (`CLIP_OP_*`).
 pub fn clip_op_payload(op: u8) -> [u8; 1] {
     [op]

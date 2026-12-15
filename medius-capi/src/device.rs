@@ -1076,6 +1076,17 @@ pub unsafe extern "C" fn medius_device_set_spread(
     with_device(dev, |d| d.set_spread(percent))
 }
 
+/// Set how the box polls the real device. On (the default), it polls the real device in step with
+/// the PC's reads. Off, it polls the real device every frame without waiting for the PC, on fixed
+/// 1 ms frames. Turn it off if clicks arrive late.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_set_exact_polling(
+    dev: *mut MediusDevice,
+    on: bool,
+) -> MediusStatus {
+    with_device(dev, |d| d.set_exact_polling(on))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_query_version(
     dev: *mut MediusDevice,
@@ -1312,6 +1323,16 @@ pub unsafe extern "C" fn medius_device_query_spread(
     query(dev, out, |d| d.query_spread())
 }
 
+/// Query whether the box polls the real device in step with the PC's reads into `*out`; false polls
+/// it every frame without waiting for the PC.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_query_exact_polling(
+    dev: *mut MediusDevice,
+    out: *mut bool,
+) -> MediusStatus {
+    query(dev, out, |d| d.query_exact_polling())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_counters(
     dev: *mut MediusDevice,
@@ -1352,7 +1373,7 @@ pub extern "C" fn medius_default_keepalive_cadence_ms() -> u32 {
 
 /// The C ABI version this header declares, bumped on any breaking change. Compare with
 /// `medius_abi_version()` once at start-up.
-pub const MEDIUS_ABI_VERSION: u32 = 11;
+pub const MEDIUS_ABI_VERSION: u32 = 12;
 
 /// The loaded library's C ABI version, bumped on any breaking header change. Compare with
 /// `MEDIUS_ABI_VERSION` once at start-up. On a mismatch call nothing else: the header's struct

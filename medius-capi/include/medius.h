@@ -153,7 +153,7 @@
 
 // The C ABI version this header declares, bumped on any breaking change. Compare with
 // `medius_abi_version()` once at start-up.
-#define MEDIUS_ABI_VERSION 11
+#define MEDIUS_ABI_VERSION 12
 
 // Result of a fallible `medius_*` call: `MEDIUS_OK` is 0, anything else a failure.
 enum MediusStatus
@@ -618,7 +618,8 @@ typedef uint8_t MediusClipState;
 // The cloned device's primary kind, from its HID report descriptors and Boot declarations.
 //
 // A device with both kinds reads keyboard if it has a full key bitmap (unless it declares Boot for
-// both) or declares Boot for its keyboard only. Otherwise it reads mouse.
+// both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no full key bitmap
+// and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard), kept per device.
 enum MediusDeviceKind
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint8_t
@@ -2396,6 +2397,11 @@ MediusStatus medius_device_set_render(struct MediusDevice *dev, uint8_t mode, bo
 // whole.
 MediusStatus medius_device_set_spread(struct MediusDevice *dev, uint16_t percent);
 
+// Set how the box polls the real device. On (the default), it polls the real device in step with
+// the PC's reads. Off, it polls the real device every frame without waiting for the PC, on fixed
+// 1 ms frames. Turn it off if clicks arrive late.
+MediusStatus medius_device_set_exact_polling(struct MediusDevice *dev, bool on);
+
 MediusStatus medius_device_query_version(struct MediusDevice *dev, struct MediusVersion *out);
 
 // Both chips' firmware versions and slot state.
@@ -2467,6 +2473,10 @@ MediusStatus medius_device_query_bearing(struct MediusDevice *dev, struct Medius
 MediusStatus medius_device_query_render(struct MediusDevice *dev, struct MediusRenderStatus *out);
 
 MediusStatus medius_device_query_spread(struct MediusDevice *dev, struct MediusSpreadStatus *out);
+
+// Query whether the box polls the real device in step with the PC's reads into `*out`; false polls
+// it every frame without waiting for the PC.
+MediusStatus medius_device_query_exact_polling(struct MediusDevice *dev, bool *out);
 
 MediusStatus medius_device_counters(struct MediusDevice *dev, struct MediusCountersSnapshot *out);
 

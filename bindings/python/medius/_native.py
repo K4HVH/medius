@@ -10,7 +10,7 @@ from pathlib import Path
 
 # The header's MEDIUS_ABI_VERSION these mirrors follow; the tests hold it to the header, and import
 # refuses a library whose medius_abi_version() reports another number.
-ABI_VERSION = 11
+ABI_VERSION = 12
 
 MEDIUS_MAX_USAGES = 256
 MEDIUS_CLIP_TRIG_MAX = 8
@@ -618,6 +618,7 @@ _decl("medius_device_set_bearing", i32, [HANDLE, u16, u8])
 _decl("medius_device_set_emit_pace", i32, [HANDLE, u8, u16, u16])
 _decl("medius_device_set_render", i32, [HANDLE, u8, c_bool])
 _decl("medius_device_set_spread", i32, [HANDLE, u16])
+_decl("medius_device_set_exact_polling", i32, [HANDLE, c_bool])
 _decl("medius_device_set_name", i32, [HANDLE, ctypes.c_char_p])
 _decl("medius_device_clear_name", i32, [HANDLE])
 
@@ -639,6 +640,7 @@ _decl(
 _decl("medius_device_query_emit_pace", i32, [HANDLE, ctypes.POINTER(MediusEmitPaceStatus)])
 _decl("medius_device_query_render", i32, [HANDLE, ctypes.POINTER(MediusRenderStatus)])
 _decl("medius_device_query_spread", i32, [HANDLE, ctypes.POINTER(MediusSpreadStatus)])
+_decl("medius_device_query_exact_polling", i32, [HANDLE, ctypes.POINTER(c_bool)])
 _decl("medius_device_counters", i32, [HANDLE, ctypes.POINTER(MediusCountersSnapshot)])
 
 _decl("medius_device_raw", i32, [HANDLE, u8, u8, ctypes.POINTER(u8), usize])
