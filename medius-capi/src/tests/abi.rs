@@ -630,6 +630,54 @@ fn the_spread_option_reads_back_what_was_set_through_the_boundary() {
 }
 
 #[test]
+fn exact_polling_parity() {
+    assert_parity(
+        |d| {
+            d.set_exact_polling(false).unwrap();
+            d.set_exact_polling(true).unwrap();
+        },
+        |dev| unsafe {
+            assert_eq!(
+                medius_device_set_exact_polling(dev, false),
+                MediusStatus::Ok
+            );
+            assert_eq!(medius_device_set_exact_polling(dev, true), MediusStatus::Ok);
+        },
+    );
+}
+
+#[test]
+fn exact_polling_reads_back_what_was_set_through_the_boundary() {
+    let mock = medius_mock_new();
+    let mut dev: *mut MediusDevice = ptr::null_mut();
+    assert_eq!(
+        unsafe { medius_device_with_mock(mock, &mut dev) },
+        MediusStatus::Ok
+    );
+    // The out value starts at the opposite of what a fresh box reports, so a call that writes nothing fails.
+    let mut on = false;
+    assert_eq!(
+        unsafe { medius_device_query_exact_polling(dev, &mut on) },
+        MediusStatus::Ok
+    );
+    assert!(on, "a fresh box polls in step with the PC's reads");
+    assert_eq!(
+        unsafe { medius_device_set_exact_polling(dev, false) },
+        MediusStatus::Ok
+    );
+    assert_eq!(
+        unsafe { medius_device_query_exact_polling(dev, &mut on) },
+        MediusStatus::Ok
+    );
+    assert!(!on);
+    assert_eq!(
+        unsafe { medius_device_query_exact_polling(dev, ptr::null_mut()) },
+        MediusStatus::ErrInvalidArg
+    );
+    unsafe { medius_device_free(dev) };
+}
+
+#[test]
 fn the_bearing_reads_back_what_was_set_through_the_boundary() {
     let mock = medius_mock_new();
     let mut dev: *mut MediusDevice = ptr::null_mut();

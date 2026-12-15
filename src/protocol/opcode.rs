@@ -9,7 +9,7 @@ pub const SOF: u8 = 0xA5;
 pub const MAX_PAYLOAD: usize = 512;
 
 /// Control-protocol version this build speaks, reported in `RESP(VERSION)`.
-pub const PROTO_VER: u8 = 10;
+pub const PROTO_VER: u8 = 11;
 
 /// Oldest control protocol whose update path this build speaks.
 pub const MIN_PROTO_VER: u8 = 5;
@@ -67,6 +67,9 @@ pub const OPT_RENDER: u8 = 5;
 /// `OPTION` id: spread of an injected delta across the host's command interval. Value
 /// `[percent u16 LE]`.
 pub const OPT_SPREAD: u8 = 6;
+/// `OPTION` id: how the box polls the real device. Value `[on u8]`; nonzero = in step with the PC's
+/// reads (the default), 0 = every frame without waiting for the PC.
+pub const OPT_EXACT_POLL: u8 = 7;
 /// `OPTION(BEARING)` mode: each axis reads its sign against its bearing.
 pub const BEARING_PER_AXIS: u8 = 0;
 /// `OPTION(BEARING)` mode: the native delta is projected onto the injected XY vector; motion across

@@ -661,6 +661,24 @@ mod linux {
         }
 
         {
+            // OPTION(EXACT_POLL): the flag round-trips both ways and the box is left as found. Which
+            // frames poll the real device shows only on the bus.
+            let dev = device.as_ref().unwrap();
+            let was = dev.query_exact_polling();
+            let start = was.as_ref().copied().unwrap_or(true);
+            let mut all_ok = was.is_ok();
+            let mut last = format!("was {was:?}");
+            for on in [!start, start] {
+                let set_ok = dev.set_exact_polling(on).is_ok();
+                std::thread::sleep(Duration::from_millis(60));
+                let read = dev.query_exact_polling();
+                all_ok &= set_ok && read.as_ref().is_ok_and(|r| *r == on);
+                last = format!("{on} -> {read:?}");
+            }
+            check("exact polling option", all_ok, last);
+        }
+
+        {
             // With the opt-in on, a force re-clones and drops the control port mid-suite. So this
             // runs faithful-only, where the box stores the request inert: force_active stays 0 and
             // advertised_hz stays native, which an echo can't fake. tools/validate_rate_force.py
@@ -2419,7 +2437,8 @@ mod linux {
                 && block_on(adev.query_imperfect()).is_ok()
                 && block_on(adev.query_emit_pace()).is_ok()
                 && block_on(adev.query_bearing()).is_ok()
-                && block_on(adev.query_render()).is_ok();
+                && block_on(adev.query_render()).is_ok()
+                && block_on(adev.query_exact_polling()).is_ok();
             // async name: set then clear (back to the derived default)
             let aname_ok = adev.set_name("async box").is_ok() && adev.clear_name().is_ok();
             // async scale + bearing: the sync checks' behaviours from the async surface, read back
@@ -2650,7 +2669,8 @@ mod linux {
                 };
                 match reopened {
                     Ok(dev) => {
-                        let named = dev.set_name("hw-full-factory").is_ok();
+                        let named = dev.set_name("hw-full-factory").is_ok()
+                            && dev.set_exact_polling(false).is_ok();
                         std::thread::sleep(Duration::from_millis(200));
                         let wiped = dev.factory_reset().is_ok();
                         // The CH343 stays enumerated while the chip reboots, so the box goes silent,
@@ -2664,10 +2684,17 @@ mod linux {
                                 break;
                             }
                         }
+                        let polling = dev.query_exact_polling();
                         check(
                             "factory reset",
-                            named && wiped && !back.is_empty() && back != "hw-full-factory",
-                            format!("name went to {back:?} and the box answered again"),
+                            named
+                                && wiped
+                                && !back.is_empty()
+                                && back != "hw-full-factory"
+                                && matches!(polling, Ok(true)),
+                            format!(
+                                "name went to {back:?} and the box answered again, exact polling {polling:?}"
+                            ),
                         );
                     }
                     Err(e) => check("factory reset", false, format!("reopen failed: {e}")),

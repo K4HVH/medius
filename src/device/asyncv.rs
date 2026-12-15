@@ -3,9 +3,9 @@ use std::time::Duration;
 use crate::error::{Error, Result};
 use crate::link::Link;
 use crate::protocol::opcode::{
-    OPT_BEARING, OPT_EMIT, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD, Q_CAPS, Q_CATCH,
-    Q_CLIP, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS, Q_PATCH_ENTRY, Q_PATCHES, Q_RATE,
-    Q_REWRITE, Q_REWRITE_ENTRY, Q_STATS, Q_TRANSFORMS, Q_VERSION,
+    OPT_BEARING, OPT_EMIT, OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD,
+    Q_CAPS, Q_CATCH, Q_CLIP, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS, Q_PATCH_ENTRY,
+    Q_PATCHES, Q_RATE, Q_REWRITE, Q_REWRITE_ENTRY, Q_STATS, Q_TRANSFORMS, Q_VERSION,
 };
 use crate::protocol::{Resp, parse_resp};
 use crate::types::{
@@ -277,6 +277,11 @@ impl AsyncDevice {
         self.dev().set_spread(percent)
     }
 
+    /// `OPTION(EXACT_POLL)`: how the box polls the real device; see [`Device::set_exact_polling`].
+    pub fn set_exact_polling(&self, on: bool) -> Result<()> {
+        self.dev().set_exact_polling(on)
+    }
+
     /// Box version.
     pub async fn query_version(&self) -> Result<Version> {
         let payload = self
@@ -519,6 +524,19 @@ impl AsyncDevice {
             .await?;
         match parse_resp(&payload) {
             Some(Resp::Spread(s)) => Ok(s),
+            _ => Err(Error::NoReply),
+        }
+    }
+
+    /// Whether the box polls the real device in step with the PC's reads (§4.14); `false` polls it
+    /// every frame without waiting for the PC.
+    pub async fn query_exact_polling(&self) -> Result<bool> {
+        let payload = self
+            .link
+            .query_option_async(OPT_EXACT_POLL, self.link.query_timeout_default())
+            .await?;
+        match parse_resp(&payload) {
+            Some(Resp::ExactPolling(on)) => Ok(on),
             _ => Err(Error::NoReply),
         }
     }

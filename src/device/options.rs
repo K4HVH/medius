@@ -3,8 +3,8 @@ use std::time::Duration;
 use crate::error::Result;
 use crate::protocol::FrameType;
 use crate::protocol::command::{
-    bearing_payload, emit_pace_payload, imperfect_payload, move_ride_payload, name_payload,
-    render_payload, spread_payload,
+    bearing_payload, emit_pace_payload, exact_poll_payload, imperfect_payload, move_ride_payload,
+    name_payload, render_payload, spread_payload,
 };
 use crate::types::{BearingMode, EmitPace, RenderMode};
 
@@ -191,5 +191,22 @@ impl Device {
     /// ```
     pub fn set_spread(&self, percent: u16) -> Result<()> {
         self.link.send(FrameType::Option, &spread_payload(percent))
+    }
+
+    /// `OPTION(EXACT_POLL)`: how the box polls the real device; persisted in NVS, in effect at once.
+    ///
+    /// On (the default), the box polls the real device in step with the PC's reads. Off, it polls the
+    /// real device every frame without waiting for the PC, on fixed 1 ms frames. Turn it off if
+    /// clicks arrive late.
+    ///
+    /// ```no_run
+    /// # use medius::{Device, Result};
+    /// # fn main() -> Result<()> {
+    /// let device = Device::find()?;
+    /// device.set_exact_polling(false)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn set_exact_polling(&self, on: bool) -> Result<()> {
+        self.link.send(FrameType::Option, &exact_poll_payload(on))
     }
 }

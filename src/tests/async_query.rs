@@ -292,6 +292,24 @@ fn async_spread_round_trips_through_the_mock() {
 }
 
 #[test]
+fn async_exact_polling_round_trips_through_the_mock() {
+    use crate::protocol::FrameType;
+
+    let mock = MockBox::new();
+    let device = Device::with_mock(mock.clone()).into_async();
+    assert!(block_on(device.query_exact_polling()).unwrap());
+    device.set_exact_polling(false).unwrap();
+    let sent: Vec<Vec<u8>> = mock
+        .recorded_frames()
+        .into_iter()
+        .filter(|f| f.ty == FrameType::Option)
+        .map(|f| f.payload)
+        .collect();
+    assert_eq!(sent, vec![vec![7, 0]]);
+    assert!(!block_on(device.query_exact_polling()).unwrap());
+}
+
+#[test]
 fn async_transfer_matches_the_sync_one() {
     use std::time::Duration;
 

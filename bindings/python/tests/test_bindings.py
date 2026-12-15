@@ -130,8 +130,8 @@ def test_mock_feature_present():
 
 def test_meta_functions():
     # The ctypes structs hand-mirror the C header, so a bumped ABI leaves them stale: pin it.
-    assert medius.abi_version() == 11
-    assert medius._native.ABI_VERSION == 11
+    assert medius.abi_version() == 12
+    assert medius._native.ABI_VERSION == 12
     assert medius.version_string()
     assert medius.default_query_timeout_ms() > 0
     assert medius.default_keepalive_cadence_ms() > 0
@@ -833,6 +833,20 @@ def test_spread_roundtrip():
         # Off reports no interval even with a period learned.
         d.set_spread(0)
         assert d.query_spread() == SpreadStatus(0, 0)
+
+
+def test_exact_polling_roundtrip():
+    with MockBox() as mock, Device.with_mock(mock) as d:
+        # A fresh box polls in step with the PC's reads.
+        assert d.query_exact_polling() is True
+        d.set_exact_polling(False)
+        assert d.query_exact_polling() is False
+        d.set_exact_polling(True)
+        assert d.query_exact_polling() is True
+        # Truthy values reach the box as 1, so a non-bool still reads back as on.
+        d.set_exact_polling(False)
+        d.set_exact_polling(1)
+        assert d.query_exact_polling() is True
 
 
 def test_render_roundtrip():

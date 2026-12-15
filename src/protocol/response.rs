@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use super::opcode::{
-    OPT_BEARING, OPT_EMIT, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD, Q_CAPS, Q_CATCH,
-    Q_CLIP, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS, Q_OPTIONS, Q_PATCHES, Q_RATE, Q_REWRITE,
-    Q_STATS, Q_TRANSFORMS, Q_VERSION,
+    OPT_BEARING, OPT_EMIT, OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD,
+    Q_CAPS, Q_CATCH, Q_CLIP, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS, Q_OPTIONS, Q_PATCHES,
+    Q_RATE, Q_REWRITE, Q_STATS, Q_TRANSFORMS, Q_VERSION,
 };
 use crate::types::{
     Bearing, Caps, CatchState, ClipStatus, DeviceInfo, EmitPaceStatus, FirmwareInfo, Health,
@@ -35,6 +35,8 @@ pub enum Resp {
     Spread(SpreadStatus),
     /// `RESP(OPTIONS, BEARING)`: bearing window and how it is read.
     Bearing(Bearing),
+    /// `RESP(OPTIONS, EXACT_POLL)`: whether the box polls the real device in step with the PC's reads.
+    ExactPolling(bool),
     /// `RESP(CLIP)`: clip ring and playback status.
     Clip(ClipStatus),
     /// `RESP(FIRMWARE)`: both chips' versions and slot state (§4.16).
@@ -103,6 +105,7 @@ pub fn parse_resp(payload: &[u8]) -> Option<Resp> {
                 OPT_RENDER => RenderStatus::from_payload(payload).map(Resp::Render),
                 OPT_SPREAD => SpreadStatus::from_payload(payload).map(Resp::Spread),
                 OPT_BEARING => Bearing::from_payload(payload).map(Resp::Bearing),
+                OPT_EXACT_POLL => Some(Resp::ExactPolling(*payload.get(2)? != 0)),
                 _ => None,
             }
         }

@@ -68,7 +68,7 @@ fn set_health_updates_subsequent_queries() {
 #[test]
 fn handshake_rejects_wrong_proto_ver() {
     let mock = MockBox::new().with_version(Version {
-        proto_ver: 11,
+        proto_ver: crate::PROTO_VER + 1,
         fw_major: 0,
         fw_minor: 0,
         fw_patch: 0,
@@ -76,7 +76,10 @@ fn handshake_rejects_wrong_proto_ver() {
         name: String::new(),
     });
     let err = Device::open_mock(mock).unwrap_err();
-    assert!(matches!(err, Error::BadProtoVer { got: 11 }), "got {err:?}");
+    assert!(
+        matches!(err, Error::BadProtoVer { got } if got == crate::PROTO_VER + 1),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -93,7 +96,7 @@ fn handshake_refuses_a_v3_4_0_box() {
     assert!(matches!(err, Error::BadProtoVer { got: 7 }), "got {err:?}");
     assert_eq!(
         err.to_string(),
-        "unsupported protocol version 7 (expected 10)"
+        "unsupported protocol version 7 (expected 11)"
     );
 }
 

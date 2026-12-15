@@ -5,8 +5,8 @@ use std::time::Duration;
 #[cfg(feature = "mock")]
 use crate::protocol::FrameType;
 use crate::protocol::command::{
-    emit_pace_payload, imperfect_payload, move_ride_payload, name_payload, render_payload,
-    spread_payload,
+    emit_pace_payload, exact_poll_payload, imperfect_payload, move_ride_payload, name_payload,
+    render_payload, spread_payload,
 };
 use crate::protocol::{Resp, parse_resp};
 use crate::types::{
@@ -36,6 +36,8 @@ fn option_payload_bytes() {
     assert_eq!(spread_payload(100), [6, 100, 0]);
     assert_eq!(spread_payload(250), [6, 250, 0]);
     assert_eq!(spread_payload(1000), [6, 0xE8, 0x03]);
+    assert_eq!(exact_poll_payload(true), [7, 1]);
+    assert_eq!(exact_poll_payload(false), [7, 0]);
     assert_eq!(name_payload("AB"), vec![3, b'A', b'B']);
     assert_eq!(name_payload(""), vec![3]);
 }
@@ -82,6 +84,16 @@ fn decode_imperfect_through_parse_resp() {
     };
     assert_eq!(none, ImperfectStatus::default());
     assert!(parse_resp(&[9, 0, 0, 0]).is_none());
+}
+
+#[test]
+fn decode_exact_poll_through_parse_resp() {
+    assert_eq!(parse_resp(&[9, 7, 1]), Some(Resp::ExactPolling(true)));
+    assert_eq!(parse_resp(&[9, 7, 0]), Some(Resp::ExactPolling(false)));
+    // Any non-zero reads as on, the way the firmware writes a bool byte.
+    assert_eq!(parse_resp(&[9, 7, 2]), Some(Resp::ExactPolling(true)));
+    // A short value is not padded to off.
+    assert!(parse_resp(&[9, 7]).is_none());
 }
 
 #[test]
@@ -222,6 +234,48 @@ fn mock_spread_answers_zero_until_a_period_is_learned() {
             span_us: 0
         }
     );
+}
+
+#[cfg(feature = "mock")]
+#[test]
+fn exact_polling_round_trips_over_the_command_path() {
+    use crate::{Device, MockBox};
+    let mock = MockBox::new();
+    let device = Device::with_mock(mock.clone());
+    // The factory setting is on.
+    assert!(device.query_exact_polling().unwrap());
+    device.set_exact_polling(false).unwrap();
+    assert!(!device.query_exact_polling().unwrap());
+    device.set_exact_polling(true).unwrap();
+    assert!(device.query_exact_polling().unwrap());
+    // id 7, then the on byte: a wrong option id or an inverted flag both fail here.
+    let sent: Vec<Vec<u8>> = mock
+        .recorded_frames()
+        .into_iter()
+        .filter(|f| f.ty == FrameType::Option)
+        .map(|f| f.payload)
+        .collect();
+    assert_eq!(sent, vec![vec![7, 0], vec![7, 1]]);
+}
+
+#[cfg(feature = "mock")]
+#[test]
+fn only_a_factory_reset_turns_exact_polling_back_on() {
+    use crate::{Device, MockBox};
+    for factory in [false, true] {
+        let device = Device::with_mock(MockBox::new());
+        device.set_exact_polling(false).unwrap();
+        if factory {
+            device.factory_reset().unwrap();
+        } else {
+            device.reset().unwrap();
+        }
+        assert_eq!(
+            device.query_exact_polling().unwrap(),
+            factory,
+            "factory={factory}"
+        );
+    }
 }
 
 #[test]

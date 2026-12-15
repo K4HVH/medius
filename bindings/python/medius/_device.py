@@ -385,6 +385,12 @@ class Device(Handle):
         (`SpreadStatus.span_us`), each delta is emitted whole."""
         check(self._call(_native.lib.medius_device_set_spread, _u16(percent, "percent")))
 
+    def set_exact_polling(self, on: bool):
+        """Set how the box polls the real device. On (the default), it polls the real device in
+        step with the PC's reads. Off, it polls the real device every frame without waiting for the
+        PC, on fixed 1 ms frames. Turn it off if clicks arrive late."""
+        check(self._call(_native.lib.medius_device_set_exact_polling, bool(on)))
+
     def query_version(self) -> Version:
         out = _native.MediusVersion()
         check(self._call(_native.lib.medius_device_query_version, ctypes.byref(out)))
@@ -516,6 +522,13 @@ class Device(Handle):
         out = _native.MediusSpreadStatus()
         check(self._call(_native.lib.medius_device_query_spread, ctypes.byref(out)))
         return spread_status_from_c(out)
+
+    def query_exact_polling(self) -> bool:
+        """Whether the box polls the real device in step with the PC's reads; `False` polls it
+        every frame without waiting for the PC."""
+        out = _native.c_bool()
+        check(self._call(_native.lib.medius_device_query_exact_polling, ctypes.byref(out)))
+        return bool(out.value)
 
     def counters(self) -> Counters:
         out = _native.MediusCountersSnapshot()
