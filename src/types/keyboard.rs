@@ -1,4 +1,6 @@
-//! Keyboard command vocabulary: a key by HID keycode.
+//! Keyboard command vocabulary: a key by HID keycode, a light by HID LED usage.
+
+use crate::protocol::opcode::KEY_LIGHT_MAX;
 
 /// Keyboard key by HID usage (Keyboard/Keypad page, §3.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -96,4 +98,43 @@ impl Key {
     pub const RIGHT_SHIFT: Key = Key(0xE5);
     pub const RIGHT_ALT: Key = Key(0xE6);
     pub const RIGHT_GUI: Key = Key(0xE7);
+}
+
+/// Light on a keyboard, by HID usage (LED page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum KeyLight {
+    NumLock,
+    CapsLock,
+    ScrollLock,
+    Compose,
+    Kana,
+    /// Any other LED usage, 6 to 63.
+    Other(u8),
+}
+
+impl KeyLight {
+    /// LED usage, the wire id.
+    pub const fn as_u16(self) -> u16 {
+        match self {
+            KeyLight::NumLock => 1,
+            KeyLight::CapsLock => 2,
+            KeyLight::ScrollLock => 3,
+            KeyLight::Compose => 4,
+            KeyLight::Kana => 5,
+            KeyLight::Other(usage) => usage as u16,
+        }
+    }
+
+    /// Light with this LED usage; `None` outside 1 to 63.
+    pub const fn from_u16(id: u16) -> Option<KeyLight> {
+        Some(match id {
+            1 => KeyLight::NumLock,
+            2 => KeyLight::CapsLock,
+            3 => KeyLight::ScrollLock,
+            4 => KeyLight::Compose,
+            5 => KeyLight::Kana,
+            6..=KEY_LIGHT_MAX => KeyLight::Other(id as u8),
+            _ => return None,
+        })
+    }
 }

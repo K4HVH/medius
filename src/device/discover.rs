@@ -159,6 +159,11 @@ impl Device {
         Device::find_where(may_clone(DeviceKind::Keyboard))
     }
 
+    /// Open the first box cloning a game pad ([`DeviceKind::Pad`]).
+    pub fn find_pad_box() -> Result<Device> {
+        Device::find_where(may_clone(DeviceKind::Pad))
+    }
+
     /// Open the first box satisfying `pred`, preferring one this build speaks to.
     pub fn find_where(pred: impl Fn(&BoxInfo) -> bool) -> Result<Device> {
         let (boxes, held) = list_and_held();

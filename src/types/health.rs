@@ -1,8 +1,8 @@
 //! Decoded `RESP(HEALTH)` flags.
 
 use crate::protocol::opcode::{
-    H_CATCH_ON, H_CLONE_CFG, H_INJECT_ON, H_KBD_ATT, H_LINK_UP, H_LOCK_ON, H_MOUSE_ATT, H_PATCH_ON,
-    H_RATE_CONFIDENT, H_REWRITE_ON, H_TRANSFORM_ON,
+    H_CATCH_ON, H_CLONE_CFG, H_INJECT_ON, H_KBD_ATT, H_LINK_UP, H_LOCK_ON, H_MOUSE_ATT, H_PAD_ATT,
+    H_PATCH_ON, H_RATE_CONFIDENT, H_REWRITE_ON, H_TRANSFORM_ON,
 };
 
 /// Decoded `RESP(HEALTH)` flags word.
@@ -20,8 +20,8 @@ pub struct Health {
     pub clone_configured: bool,
     /// Injection is active.
     pub injection_active: bool,
-    /// A mouse is bound and the native-rate estimator window is full, so [`Rate`](crate::Rate) is
-    /// trustworthy.
+    /// A mouse or a game pad is bound and the native-rate estimator window is full, so
+    /// [`Rate`](crate::Rate) is trustworthy.
     pub rate_confident: bool,
     /// At least one lock is active.
     pub lock_on: bool,
@@ -33,8 +33,10 @@ pub struct Health {
     pub rewrite_on: bool,
     /// The clone serves a patched descriptor set.
     pub patch_on: bool,
-    /// A field transform is active.
+    /// The transform table is non-empty.
     pub transform_on: bool,
+    /// A game pad is attached, cloned and injectable. On a dongle, a pad is connected to it.
+    pub pad_attached: bool,
 }
 
 impl Health {
@@ -54,6 +56,7 @@ impl Health {
             rewrite_on: flags & H_REWRITE_ON != 0,
             patch_on: flags & H_PATCH_ON != 0,
             transform_on: flags & H_TRANSFORM_ON != 0,
+            pad_attached: flags & H_PAD_ATT != 0,
         }
     }
 
@@ -92,6 +95,9 @@ impl Health {
         }
         if self.transform_on {
             flags |= H_TRANSFORM_ON;
+        }
+        if self.pad_attached {
+            flags |= H_PAD_ATT;
         }
         flags
     }

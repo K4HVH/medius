@@ -40,7 +40,7 @@ fn main() -> medius::Result<()> {
         let mut next = start;
         let mut i = 0usize;
         while start.elapsed() < deadline {
-            let dx = if i % 2 == 0 { 1 } else { -1 };
+            let dx = if i.is_multiple_of(2) { 1 } else { -1 };
             let t0 = Instant::now();
             device.move_rel(dx, 0)?;
             calls.push(t0.elapsed());

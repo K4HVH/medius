@@ -30,11 +30,12 @@ pub enum MediusStatus {
     ErrEmptySubscription = 13,
     /// A non-zero `capture` on an input class, which carries no packet.
     ErrCaptureNotApplicable = 14,
-    /// A traffic class passed to `medius_device_input_events`, which cannot decode one.
+    /// A traffic class, a keyboard's lights or what the game sends a pad, passed to
+    /// `medius_device_input_events`, which decodes input alone.
     ErrNotAnInputFilter = 15,
     /// The everything filter passed to `medius_device_input_events`; it covers traffic too.
     ErrWildcardNotInput = 16,
-    /// An input filter narrowed to one edge, which cannot be decoded into press and release.
+    /// An input filter narrowed to one edge of a usage or one sign of an axis; it must cover both.
     ErrHalfEdgeInputFilter = 17,
     /// An exact id equal to the blanket sentinel, which addresses the whole class.
     ErrReservedId = 18,
@@ -42,7 +43,8 @@ pub enum MediusStatus {
     ErrRelativeDirection = 19,
     /// A lock scale outside `MEDIUS_LOCK_SCALE_MIN ..= MEDIUS_LOCK_SCALE_MAX`.
     ErrLockScaleRange = 20,
-    /// A negative (reversing) lock scale on a button, key or media usage, which carries one bit.
+    /// A negative (reversing) lock scale on anything but a mouse axis, stick axis or motion axis: only
+    /// those have two signs to reverse.
     ErrLockScaleUsage = 21,
     /// `medius_device_set_rewrite` or `medius_device_apply_patch` with the imperfect-clone opt-in off.
     ErrImperfectRequired = 22,
@@ -54,13 +56,14 @@ pub enum MediusStatus {
     ErrRewritePayloadTooLarge = 25,
     /// A rewrite rule added to a table that already holds `MEDIUS_MAX_REWRITE_ENTRIES`.
     ErrRewriteTableFull = 26,
-    /// A transform op that cannot address its `source`/`dest` pair.
+    /// A transform with one control as both ends, a swap of two kinds, or a control a transform can't take.
     ErrTransformOpFields = 27,
     /// A transform added to a table that already holds `MEDIUS_MAX_TRANSFORM_ENTRIES`.
     ErrTransformTableFull = 28,
     /// A raw injection direction other than `MEDIUS_DIRECTION_POSITIVE` (IN) or `MEDIUS_DIRECTION_NEGATIVE` (OUT).
     ErrRawDirection = 29,
-    /// A clip frame with more than `MEDIUS_CLIP_EDGES_MAX` edges or `MEDIUS_CLIP_RAW_MAX` raw reports.
+    /// A clip frame with more than `MEDIUS_CLIP_EDGES_MAX` edges, `MEDIUS_CLIP_RAW_MAX` raw reports,
+    /// `MEDIUS_CLIP_MOVES_MAX` pad moves or `MEDIUS_CLIP_OUTPUTS_MAX` outputs.
     ErrClipFrameCount = 30,
     /// A clip frame that encodes to more than `MEDIUS_CLIP_ENTRY_MAX` bytes.
     ErrClipFrameTooLong = 31,
@@ -79,6 +82,15 @@ pub enum MediusStatus {
     ErrTransferReplyIncomplete = 37,
     /// The control port is open in another process (Linux); `medius_last_error_message` names each holder.
     ErrPortBusy = 38,
+    /// A transform whose `level` or `amount` the pair needs and lacks, or has and doesn't use.
+    ErrTransformValue = 39,
+    /// `MEDIUS_DIRECTION_NEGATIVE` on a trigger, motor or haptic actuator, whose value has no negative
+    /// side.
+    ErrLockDirection = 40,
+    /// `MEDIUS_BLANKET_PAD_MOTORS` in a clip's auto-lock scope.
+    ErrAutolockBlanket = 41,
+    /// A clip trigger the box would refuse; `medius_last_error_message` says why.
+    ErrClipTrigger = 42,
 }
 
 #[derive(Default)]
@@ -127,6 +139,9 @@ fn status_for(err: &Error) -> MediusStatus {
         Error::WildcardNotInput => MediusStatus::ErrWildcardNotInput,
         Error::HalfEdgeInputFilter => MediusStatus::ErrHalfEdgeInputFilter,
         Error::ReservedId { .. } => MediusStatus::ErrReservedId,
+        Error::UnknownId { .. } | Error::OutputValue { .. } | Error::UnsupportedControl { .. } => {
+            MediusStatus::ErrInvalidArg
+        }
         Error::RelativeDirection { .. } => MediusStatus::ErrRelativeDirection,
         Error::RawDirection { .. } => MediusStatus::ErrRawDirection,
         Error::ClipFrameCount { .. } => MediusStatus::ErrClipFrameCount,
@@ -134,6 +149,7 @@ fn status_for(err: &Error) -> MediusStatus {
         Error::TransferData { .. } => MediusStatus::ErrTransferData,
         Error::TransferTimeoutRange { .. } => MediusStatus::ErrTransferTimeoutRange,
         Error::TransferReplyIncomplete { .. } => MediusStatus::ErrTransferReplyIncomplete,
+        Error::ClipTrigger { .. } => MediusStatus::ErrClipTrigger,
         Error::ClipPacketTrigger { .. } => MediusStatus::ErrClipPacketTrigger,
         Error::ImperfectRequired => MediusStatus::ErrImperfectRequired,
         Error::RewriteMaskLength { .. } => MediusStatus::ErrRewriteMaskLength,
@@ -144,7 +160,10 @@ fn status_for(err: &Error) -> MediusStatus {
         Error::RewritePoolFull { .. } => MediusStatus::ErrRewritePoolFull,
         Error::LockScaleRange { .. } => MediusStatus::ErrLockScaleRange,
         Error::LockScaleUsage { .. } => MediusStatus::ErrLockScaleUsage,
+        Error::LockDirection { .. } => MediusStatus::ErrLockDirection,
+        Error::AutolockBlanket { .. } => MediusStatus::ErrAutolockBlanket,
         Error::TransformOpFields { .. } => MediusStatus::ErrTransformOpFields,
+        Error::TransformValue { .. } => MediusStatus::ErrTransformValue,
         Error::TransformTableFull { .. } => MediusStatus::ErrTransformTableFull,
         Error::Update { .. } => MediusStatus::ErrUpdate,
         _ => MediusStatus::ErrUnknown,

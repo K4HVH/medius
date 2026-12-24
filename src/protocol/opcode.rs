@@ -9,7 +9,7 @@ pub const SOF: u8 = 0xA5;
 pub const MAX_PAYLOAD: usize = 512;
 
 /// Control-protocol version this build speaks, reported in `RESP(VERSION)`.
-pub const PROTO_VER: u8 = 11;
+pub const PROTO_VER: u8 = 12;
 
 /// Oldest control protocol whose update path this build speaks.
 pub const MIN_PROTO_VER: u8 = 5;
@@ -18,10 +18,31 @@ pub const MIN_PROTO_VER: u8 = 5;
 pub const INJ_BTN: u8 = 0;
 pub const INJ_KEY: u8 = 1;
 pub const INJ_MEDIA: u8 = 2;
-/// `MOVE` motion byte: the relative-axis field kind.
+/// Game pad and keyboard light classes (§3.16), one vocabulary across `INJECT`, `OUTPUT`, `LOCK`,
+/// `CATCH`, `TRANSFORM` and clips.
+pub const CLS_PAD_BTN: u8 = 12;
+pub const CLS_PAD_AXIS: u8 = 13;
+pub const CLS_PAD_MOTION: u8 = 14;
+pub const CLS_PAD_TOUCH: u8 = 15;
+pub const CLS_PAD_OUT: u8 = 16;
+pub const CLS_KEY_LIGHT: u8 = 17;
+/// Highest `KEY_LIGHT` id, an LED usage; the lowest is 1.
+pub const KEY_LIGHT_MAX: u16 = 63;
+/// `OUTPUT` action byte (§3.17).
+pub const OUT_RELEASE: u8 = 0;
+pub const OUT_SET: u8 = 1;
+/// `MOVE` motion byte: which motion the fields are for (§3.1).
 pub const INJ_MOTION_CURSOR: u8 = 0;
 pub const INJ_MOTION_WHEEL: u8 = 1;
 pub const INJ_MOTION_PAN: u8 = 2;
+pub const INJ_MOTION_LEFT_STICK: u8 = 3;
+pub const INJ_MOTION_RIGHT_STICK: u8 = 4;
+pub const INJ_MOTION_LEFT_TRIGGER: u8 = 5;
+pub const INJ_MOTION_RIGHT_TRIGGER: u8 = 6;
+pub const INJ_MOTION_GYRO: u8 = 7;
+pub const INJ_MOTION_ACCEL: u8 = 8;
+pub const INJ_MOTION_FIRST_FINGER: u8 = 9;
+pub const INJ_MOTION_SECOND_FINGER: u8 = 10;
 /// `MOVE` flags byte: the per-command movement-riding override (§3.1).
 pub const MV_F_NOW: u8 = 0x01;
 pub const MV_F_FLUSH: u8 = 0x02;
@@ -35,7 +56,7 @@ pub const Q_VERSION: u8 = 0;
 pub const Q_HEALTH: u8 = 1;
 /// Cloned device identity: vid/pid/bcd + serial/bos flags + primary kind + product (§4.3).
 pub const Q_DEVICE_INFO: u8 = 2;
-/// Cloned device capabilities (mouse, keyboard, per-class change_driven) (§4.4).
+/// Cloned device capabilities (mouse, keyboard, per-class change_driven, game pad) (§4.4).
 pub const Q_CAPS: u8 = 3;
 /// Live native report rate + clone poll period + confidence (§4.5).
 pub const Q_RATE: u8 = 4;
@@ -112,13 +133,16 @@ pub const CLIP_SET_AUTOLOCK: u8 = 0;
 pub const CLIP_SET_LOOP: u8 = 1;
 pub const CLIP_SET_RETAIN: u8 = 2;
 pub const CLIP_SET_RIDE: u8 = 3;
-/// `CLIP_TRIGGER` set: max bindings and the flags byte bits.
-pub const CLIP_TRIG_MAX: usize = 8;
+/// Most triggers on controls and bus events the box holds (`CLIP_TRIG_MAX`).
+pub const CLIP_TRIG_MAX: usize = 32;
+/// `RESP(CLIP_TRIGGERS)` bytes per entry: `[class][id u16][edge][action][flags][level i32]`.
+pub const CLIP_TRIG_ENTRY: usize = 10;
+/// `CLIP_TRIGGER` flags byte bits.
 pub const CLIP_TRIG_F_PRESENT: u8 = 0x01;
 pub const CLIP_TRIG_F_CONSUME: u8 = 0x02;
-/// Packet trigger: the verb runs on the first packet of a matching run.
+/// Motion or packet trigger: the verb runs on the first match of a run.
 pub const CLIP_TRIG_F_RUN: u8 = 0x04;
-/// Packet triggers the box holds beside its input bindings (`CLIP_PKT_TRIG_MAX`).
+/// Packet triggers the box holds beside the others (`CLIP_PKT_TRIG_MAX`).
 pub const CLIP_PKT_TRIG_MAX: usize = 8;
 /// Match bytes the box holds across every packet trigger (`CLIP_PKT_MATCH_POOL`); the pool keeps
 /// `RESP(CLIP)` within one frame.
@@ -139,6 +163,10 @@ pub const CLIP_LOCK_WHEEL: u8 = 0x02;
 pub const CLIP_LOCK_BUTTONS: u8 = 0x04;
 pub const CLIP_LOCK_KEYS: u8 = 0x08;
 pub const CLIP_LOCK_MEDIA: u8 = 0x10;
+pub const CLIP_LOCK_PAD_BUTTONS: u8 = 0x20;
+pub const CLIP_LOCK_PAD_AXES: u8 = 0x40;
+/// The pad's motion axes and its fingers.
+pub const CLIP_LOCK_PAD_MOTION: u8 = 0x80;
 /// Trigger binding class/id wildcards: any class, any usage within a class.
 pub const CLIP_COND_ANY_CLASS: u8 = 0xFF;
 pub const CLIP_COND_ANY_ID: u16 = 0xFFFF;
@@ -150,6 +178,8 @@ pub const CLIP_F_EDGES: u8 = 0x04;
 pub const CLIP_F_PAN: u8 = 0x08;
 pub const CLIP_F_RAW: u8 = 0x10;
 pub const CLIP_F_XFER: u8 = 0x20;
+pub const CLIP_F_MOVES: u8 = 0x40;
+pub const CLIP_F_OUTPUTS: u8 = 0x80;
 /// `RESP(CLIP)`: the scalar prefix length, whose last byte is the held-usage count (§4.15).
 pub const RESP_CLIP_HDR: usize = 31;
 
@@ -188,10 +218,11 @@ pub const H_CATCH_ON: u8 = 0x40;
 /// A keyboard is attached on the host chip, cloned and injectable (§4.2, v2.0.0).
 pub const H_KBD_ATT: u8 = 0x80;
 
-// `HEALTH` is a `u16` LE from `CTRL_PROTO_VER 7` (§4.2); these three are in the high byte.
+// `HEALTH` is a `u16` LE from `CTRL_PROTO_VER 7` (§4.2); these are in the high byte.
 pub const H_REWRITE_ON: u16 = 0x0100;
 pub const H_PATCH_ON: u16 = 0x0200;
 pub const H_TRANSFORM_ON: u16 = 0x0400;
+pub const H_PAD_ATT: u16 = 0x0800;
 
 /// `CATCH` class: a mouse button (§3.9). Classes 0..3 are `LOCK`'s classes unchanged.
 pub const CATCH_CLS_BTN: u8 = 0;
@@ -315,14 +346,22 @@ pub const PKT_MATCH_MAX: usize = 16;
 pub const REWRITE_MATCH_MAX: usize = PKT_MATCH_MAX;
 
 // `TRANSFORM` op byte (§3.15, `CTRL_XF_*`): a field operation on the semantic path.
-// `sclass`/`dclass` reuse the input classes ([`CATCH_CLS_AXIS`]/`_BTN`/`_KEY`/`_MEDIA`).
+// `sclass`/`dclass` are `LOCK`'s classes and `CLS_KEY_LIGHT`.
 pub const TF_REMAP: u8 = 0;
-/// Exchange two axes (read both, write both).
+/// Two remaps, one each way.
 pub const TF_SWAP: u8 = 1;
+/// `TF_REMAP` that leaves the source.
+pub const TF_COPY: u8 = 2;
 /// Ops the box admits (`CTRL_XF_OP_COUNT`): a byte at or above it is refused.
-pub const TF_OP_COUNT: u8 = 2;
+pub const TF_OP_COUNT: u8 = 3;
+/// A transform's `amount` as a factor of 1 (`CTRL_XF_UNIT`).
+pub const TF_UNIT: i32 = 65536;
+/// `RESP(TRANSFORMS)` bytes per entry.
+pub const TF_ENTRY: usize = 15;
 
 pub const Q_TRANSFORMS: u8 = 16;
+/// Clip triggers on controls and bus events (§4.20).
+pub const Q_CLIP_TRIGGERS: u8 = 17;
 /// Entries the box's transform table holds (`CTRL_TRANSFORM_MAXN`); past it an entry is refused,
 /// flagged in `RESP(TRANSFORMS).table_full`.
 pub const TRANSFORM_MAX_ENTRIES: usize = 32;
@@ -388,6 +427,18 @@ pub const CAP_REPORT_ID: u8 = 0x08;
 /// `CAPS` axis flag: AC Pan (horizontal scroll) present (§4.4).
 pub const CAP_PAN: u8 = 0x10;
 
+/// `CAPS` payload length (§4.4).
+pub const RESP_CAPS_LEN: usize = 29;
+/// `STATS` payload length (§4.6).
+pub const RESP_STATS_LEN: usize = 41;
+
+/// `PAD_EVENT` bytes ahead of the data: `[ts u32][clk u8][class u8][id u8]` (§4.19).
+pub const PAD_EVENT_HDR: usize = 7;
+/// `PAD_EVENT` motor `ms` value: the level lasts until the game changes it.
+pub const PAD_MOTOR_MS_HELD: u16 = 65535;
+/// Bytes of a trigger effect as the game wrote it.
+pub const PAD_EFFECT_BYTES: usize = 11;
+
 /// `RATE` flag: estimator window full (same source as [`H_RATE_CONFIDENT`], §4.5).
 pub const RATE_CONFIDENT: u8 = 0x01;
 /// `RATE` flag: the active input is change-driven (keyboard/media); no continuous cadence, so only
@@ -404,9 +455,9 @@ pub const LOG_VERBOSE: u8 = 4;
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameType {
-    /// `MOVE`: relative-axis motion, motion-tagged (cursor dx/dy, wheel dz or pan dpan) (PC->box).
+    /// `MOVE`: a mouse axis by a delta, or a game pad control to a value, motion-tagged (PC->box).
     Move = 0x01,
-    /// `INJECT`: set a momentary-usage override (button/key/media), class-tagged (PC->box).
+    /// `INJECT`: set a momentary-usage override (button, key, media, pad button or pad finger), class-tagged (PC->box).
     Inject = 0x03,
     /// `RESET`: clear all injection (PC->box).
     Reset = 0x04,
@@ -426,7 +477,7 @@ pub enum FrameType {
     Catch = 0x0B,
     /// `MOTION_EVENT`: one unsolicited relative-axis catch event; `SEQ` rolling (box->PC).
     MotionEvent = 0x0C,
-    /// `USAGE_EVENT`: one unsolicited held-usage snapshot (button/key/media), class-tagged (box->PC).
+    /// `USAGE_EVENT`: one unsolicited held-usage snapshot, class-tagged (box->PC).
     UsageEvent = 0x0F,
     /// `TRAFFIC_EVENT`: one unsolicited byte-oriented catch event (box->PC).
     TrafficEvent = 0x16,
@@ -454,8 +505,12 @@ pub enum FrameType {
     Rewrite = 0x1C,
     /// `PATCH`: store/apply/clear a descriptor patch, fire-and-forget (PC->box).
     Patch = 0x1D,
-    /// `TRANSFORM`: add/overwrite/remove one field transform, fire-and-forget (PC->box).
+    /// `TRANSFORM`: add/overwrite/remove one transform, fire-and-forget (PC->box).
     Transform = 0x1E,
+    /// `OUTPUT`: set or release a motor, trigger effect or light, fire-and-forget (PC->box).
+    Output = 0x1F,
+    /// `PAD_EVENT`: one unsolicited game pad value event (box->PC).
+    PadEvent = 0x20,
 }
 
 /// A byte naming no known [`FrameType`].
@@ -501,6 +556,8 @@ impl TryFrom<u8> for FrameType {
             0x1C => FrameType::Rewrite,
             0x1D => FrameType::Patch,
             0x1E => FrameType::Transform,
+            0x1F => FrameType::Output,
+            0x20 => FrameType::PadEvent,
             other => return Err(UnknownFrameType(other)),
         })
     }

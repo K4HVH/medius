@@ -51,8 +51,8 @@ pub const MEDIUS_MAX_TRANSFER_OUT: usize = 501;
 /// Longest control-transfer reply: wLength 65535 rounded up to whole 64-byte packets.
 pub const MEDIUS_MAX_TRANSFER_REPLY: usize = 65536;
 
-/// CATCH classes (`MediusCatchFilter::class`). 0-3 are the `LOCK` and `INJECT` classes; 4-11 are
-/// byte-oriented traffic.
+/// CATCH classes (`MediusCatchFilter::class`). 0-3 are a mouse's and a keyboard's `LOCK` and `INJECT`
+/// classes; 4-11 are byte-oriented traffic; 12-16 are a game pad's; 17 is a keyboard's lights.
 pub const MEDIUS_CATCH_CLASS_BTN: u8 = 0;
 pub const MEDIUS_CATCH_CLASS_KEY: u8 = 1;
 pub const MEDIUS_CATCH_CLASS_MEDIA: u8 = 2;
@@ -73,10 +73,28 @@ pub const MEDIUS_CATCH_CLASS_EMIT: u8 = 9;
 pub const MEDIUS_CATCH_CLASS_BUS: u8 = 10;
 /// A control transfer a clip ran against the real device, keyed by endpoint number (0 = EP0).
 pub const MEDIUS_CATCH_CLASS_CLIP_TRANSFER: u8 = 11;
+/// Game pad button edges, keyed by `MEDIUS_PAD_BUTTON_*`.
+pub const MEDIUS_CATCH_CLASS_PAD_BTN: u8 = 12;
+/// A game pad's sticks and triggers, keyed by `MEDIUS_PAD_AXIS_*`.
+pub const MEDIUS_CATCH_CLASS_PAD_AXIS: u8 = 13;
+/// A game pad's gyro and accelerometer, keyed by `MEDIUS_PAD_MOTION_*`.
+pub const MEDIUS_CATCH_CLASS_PAD_MOTION: u8 = 14;
+/// Fingers on a game pad's touchpad, keyed by `MEDIUS_PAD_TOUCH_*`.
+pub const MEDIUS_CATCH_CLASS_PAD_TOUCH: u8 = 15;
+/// What the game sends a game pad, keyed by `MEDIUS_PAD_OUTPUT_*`.
+pub const MEDIUS_CATCH_CLASS_PAD_OUTPUT: u8 = 16;
+/// A keyboard's lights, keyed by `MEDIUS_KEY_LIGHT_*`.
+pub const MEDIUS_CATCH_CLASS_KEY_LIGHT: u8 = 17;
 /// Wildcard: every class.
 pub const MEDIUS_CATCH_CLASS_ANY: u8 = 0xFF;
 /// Wildcard: every id within a class.
 pub const MEDIUS_CATCH_ID_ANY: u16 = 0xFFFF;
+
+/// How many filters `medius_catch_filter_all_input` writes.
+pub const MEDIUS_ALL_INPUT_FILTERS: usize = 8;
+
+/// `MediusPadOutputEvent::duration_ms` when a motor's level lasts until the game changes it.
+pub const MEDIUS_PAD_DURATION_NONE: u16 = 65535;
 
 /// `MediusClockEstimate::age_ms` when the box has no estimate yet.
 pub const MEDIUS_CLOCK_AGE_NONE: u32 = u32::MAX;
@@ -100,6 +118,263 @@ pub enum MediusButton {
     Middle = 2,
     Side1 = 3,
     Side2 = 4,
+}
+
+/// A light on a keyboard; values are HID LED usages, the wire ids. Any other LED usage is its number, 6
+/// to 63.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusKeyLight {
+    NumLock = 1,
+    CapsLock = 2,
+    ScrollLock = 3,
+    Compose = 4,
+    Kana = 5,
+}
+
+/// A game pad button; values are the wire ids. `SOUTH` to `MISC6` are the same buttons on every kind of
+/// pad the box knows the layout of. `N1` to `N32` are the numbered buttons of a generic pad, whose
+/// descriptor does not say which one is A. `MediusPadCaps::buttons` says which the cloned pad has.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadButton {
+    /// A on an Xbox pad, cross on a PlayStation pad.
+    South = 0,
+    /// B, or circle.
+    East = 1,
+    /// X, or square.
+    West = 2,
+    /// Y, or triangle.
+    North = 3,
+    /// View, Create, Share or minus.
+    Back = 4,
+    /// The Xbox, PS or Home button.
+    Guide = 5,
+    /// Menu, Options or plus.
+    Start = 6,
+    /// Left stick click.
+    LeftStick = 7,
+    /// Right stick click.
+    RightStick = 8,
+    LeftShoulder = 9,
+    RightShoulder = 10,
+    DpadUp = 11,
+    DpadDown = 12,
+    DpadLeft = 13,
+    DpadRight = 14,
+    /// Share on an Xbox Series pad, mute on a DualSense, capture on a Switch Pro.
+    Misc1 = 15,
+    RightPaddle1 = 16,
+    LeftPaddle1 = 17,
+    RightPaddle2 = 18,
+    LeftPaddle2 = 19,
+    /// Touchpad click.
+    Touchpad = 20,
+    Misc2 = 21,
+    Misc3 = 22,
+    Misc4 = 23,
+    Misc5 = 24,
+    Misc6 = 25,
+    /// Button 1 of a generic pad.
+    N1 = 32,
+    N2 = 33,
+    N3 = 34,
+    N4 = 35,
+    N5 = 36,
+    N6 = 37,
+    N7 = 38,
+    N8 = 39,
+    N9 = 40,
+    N10 = 41,
+    N11 = 42,
+    N12 = 43,
+    N13 = 44,
+    N14 = 45,
+    N15 = 46,
+    N16 = 47,
+    N17 = 48,
+    N18 = 49,
+    N19 = 50,
+    N20 = 51,
+    N21 = 52,
+    N22 = 53,
+    N23 = 54,
+    N24 = 55,
+    N25 = 56,
+    N26 = 57,
+    N27 = 58,
+    N28 = 59,
+    N29 = 60,
+    N30 = 61,
+    N31 = 62,
+    /// Button 32 of a generic pad.
+    N32 = 63,
+}
+
+/// A stick axis or trigger of a game pad; values are the wire ids. Full stick is -32768 to 32767; full
+/// trigger is 0 to 65535.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadAxis {
+    /// Left stick X (right positive).
+    LeftX = 0,
+    /// Left stick Y (down positive).
+    LeftY = 1,
+    /// Right stick X (right positive).
+    RightX = 2,
+    /// Right stick Y (down positive).
+    RightY = 3,
+    /// Left trigger (0 at rest).
+    LeftTrigger = 4,
+    /// Right trigger (0 at rest).
+    RightTrigger = 5,
+}
+
+/// A gyro axis, in thousandths of a degree a second, or an accelerometer axis, in millionths of g;
+/// values are the wire ids. A pad lying flat reads about 1,000,000 on `MEDIUS_PAD_MOTION_ACCEL_Y`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadMotion {
+    GyroX = 0,
+    GyroY = 1,
+    GyroZ = 2,
+    AccelX = 3,
+    AccelY = 4,
+    AccelZ = 5,
+}
+
+/// A finger on a game pad's touchpad; values are the wire ids.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadTouch {
+    /// First finger, or a Steam Controller's left trackpad.
+    First = 0,
+    /// Second finger, or a Steam Controller's right trackpad.
+    Second = 1,
+}
+
+/// One axis of a finger's position; values are the wire ids. An offset from the touchpad's centre, -32768
+/// to 32767 (right and down positive), and 0 while the finger is up.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadTouchAxis {
+    FirstX = 2,
+    FirstY = 3,
+    SecondX = 4,
+    SecondY = 5,
+}
+
+/// A stick of a game pad, both axes.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadStick {
+    Left = 0,
+    Right = 1,
+}
+
+/// A trigger of a game pad: its pull, or the effect on it.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadTrigger {
+    Left = 0,
+    Right = 1,
+}
+
+/// A motor of a game pad; values are the wire ids. A level is 0 to 65535.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadMotor {
+    /// The heavy motor.
+    Low = 0,
+    /// The light motor.
+    High = 1,
+    LeftTrigger = 2,
+    RightTrigger = 3,
+}
+
+/// A haptic actuator of a game pad, driven by audio samples; values are the wire ids.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadHaptic {
+    Left = 4,
+    Right = 5,
+}
+
+/// A light on a game pad; values are the wire ids.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadLight {
+    Colour = 8,
+    /// The player lights.
+    Player = 9,
+    /// The mute button's light.
+    Mute = 10,
+    /// The guide button's light.
+    Guide = 11,
+}
+
+/// Anything the game sends a game pad; values are the wire ids.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadOutput {
+    /// The heavy motor.
+    MotorLow = 0,
+    /// The light motor.
+    MotorHigh = 1,
+    MotorLeftTrigger = 2,
+    MotorRightTrigger = 3,
+    HapticLeft = 4,
+    HapticRight = 5,
+    /// The left trigger's effect.
+    EffectLeft = 6,
+    /// The right trigger's effect.
+    EffectRight = 7,
+    LightColour = 8,
+    /// The player lights.
+    LightPlayer = 9,
+    /// The mute button's light.
+    LightMute = 10,
+    /// The guide button's light.
+    LightGuide = 11,
+}
+
+/// The kind of game pad the clone presents.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadKind {
+    /// No pad.
+    None = 0,
+    /// Xbox One, Xbox Series and licensed pads.
+    Gip = 1,
+    /// Xbox 360, and pads in that mode.
+    Xinput = 2,
+    /// DualSense and DualSense Edge.
+    DualSense = 3,
+    /// DualShock 4.
+    Ds4 = 4,
+    /// Switch Pro Controller.
+    SwitchPro = 5,
+    /// Steam Controller, 2015 and 2026.
+    Steam = 6,
+    /// A HID Joystick or Game Pad, its buttons numbered `MEDIUS_PAD_BUTTON_N1` on. A kind this build
+    /// doesn't know reads as this too, so check `MediusPadCaps::buttons` before using numbered buttons.
+    Generic = 7,
+}
+
+/// The kind of a `MediusPadEffect` or `MediusTriggerEffect`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusPadEffectKind {
+    /// No resistance.
+    Off = 0,
+    /// Resistance from `start` to `end`.
+    Feedback = 1,
+    /// Resistance from `start` that gives way at `end`.
+    Weapon = 2,
+    /// Vibration from `start` to `end`, at `hz`.
+    Vibration = 3,
+    /// Any other the game set; read `raw`. `medius_device_output` refuses it.
+    Other = 255,
 }
 
 /// An injection override action.
@@ -159,7 +434,7 @@ pub enum MediusLedMode {
     Blink = 3,
 }
 
-/// Which edge of an axis/button a lock applies to.
+/// Which edge or side of a control a lock applies to.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusDirection {
@@ -168,10 +443,11 @@ pub enum MediusDirection {
     Positive = 1,
     Negative = 2,
     /// Axis sign along the bearing (the injected direction), not a fixed axis sign. Inert while no
-    /// bearing is live. Axes only.
+    /// bearing is live. Axes only, and on a game pad stick axes, triggers and motion axes, whose bearing
+    /// is the sign of the value a move set.
     With = 3,
     /// Axis sign opposing the bearing (the injected direction), not a fixed axis sign. Inert while
-    /// no bearing is live. Axes only.
+    /// no bearing is live. Takes the same targets as `MEDIUS_DIRECTION_WITH`.
     Against = 4,
 }
 
@@ -203,8 +479,8 @@ pub struct MediusBearing {
 pub const MEDIUS_LOCK_SCALE_BLOCK: i16 = 0;
 pub const MEDIUS_LOCK_SCALE_PASS: i16 = 100;
 pub const MEDIUS_LOCK_SCALE_MAX: i16 = 255;
-/// Most negative `LOCK` scale: `-100` inverts, `-50` keeps half, reversed. Axes only, since a
-/// momentary usage carries one bit.
+/// Most negative `LOCK` scale: `-100` inverts, `-50` keeps half, reversed. Mouse axes, stick axes and
+/// motion axes only: nothing else has two signs to reverse.
 // A literal, not a negation, so the header's `#define` needs no parentheses in a C expression.
 pub const MEDIUS_LOCK_SCALE_MIN: i16 = -255;
 const _: () = assert!(MEDIUS_LOCK_SCALE_MIN == -MEDIUS_LOCK_SCALE_MAX);
@@ -220,6 +496,18 @@ pub enum MediusBlanket {
     Buttons = 2,
     Keys = 3,
     Media = 4,
+    /// Every game pad button.
+    PadButtons = 5,
+    /// Every stick axis and trigger.
+    PadAxes = 6,
+    /// Every gyro and accelerometer axis. A clip auto-locks these and `MEDIUS_BLANKET_PAD_TOUCH`
+    /// together.
+    PadMotion = 7,
+    /// Both fingers on a pad's touchpad. A clip auto-locks these and `MEDIUS_BLANKET_PAD_MOTION`
+    /// together.
+    PadTouch = 8,
+    /// Every motor and both haptic actuators. A clip can't auto-lock these.
+    PadMotors = 9,
 }
 
 /// A device log line's severity.
@@ -257,13 +545,15 @@ pub enum MediusFrameType {
     ClipTrigger = 0x15,
     Update = 0x17,
     UpdateResp = 0x18,
-    // v3.4.0 advanced control layer (§3.14) and field transforms (§3.15).
+    // v3.4.0 advanced control layer (§3.14) and transforms (§3.15).
     Raw = 0x19,
     Transfer = 0x1A,
     TransferResp = 0x1B,
     Rewrite = 0x1C,
     Patch = 0x1D,
     Transform = 0x1E,
+    Output = 0x1F,
+    PadEvent = 0x20,
 }
 
 /// Which arm of a [`MediusCatchEvent`] is populated.
@@ -276,6 +566,14 @@ pub enum MediusCatchEventKind {
     Usages = 1,
     /// Byte-oriented traffic (`data.traffic`).
     Traffic = 2,
+    /// A game pad's sticks and triggers (`data.pad_axes`).
+    PadAxes = 3,
+    /// A game pad's gyro and accelerometer (`data.pad_motion`).
+    PadMotion = 4,
+    /// A finger on a game pad's touchpad (`data.pad_touch`).
+    PadTouch = 5,
+    /// An output the game set on a game pad (`data.pad_output`).
+    PadOutput = 6,
 }
 
 /// Which chip's clock stamped an event.
@@ -286,19 +584,24 @@ pub enum MediusCatchEventKind {
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusClockDomain {
-    /// The device-facing chip: everything the real device produced.
+    /// The device-facing chip: every report the real device sent.
     HostChip = 0,
-    /// The PC-facing chip: everything the PC produced and everything the clone emitted.
+    /// The PC-facing chip: everything the PC produced, everything the clone emitted, and a starting state.
     DeviceChip = 1,
 }
 
-/// The class of a [`MediusUsage`] (button / key / media).
+/// The class of a [`MediusUsage`].
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusClass {
     Button = 0,
     Key = 1,
     Media = 2,
+    PadButton = 12,
+    PadTouch = 15,
+    /// A keyboard's lights, where held means lit. For catch, transforms and clip triggers: no injection
+    /// or lock takes one.
+    KeyLight = 17,
 }
 
 /// A relative axis; values are the wire axis ids in `CATCH` and `LOCK` entries.
@@ -337,9 +640,20 @@ pub enum MediusMotionKind {
     Wheel = 1,
     /// AC Pan (horizontal scroll); read `pan`.
     Pan = 2,
+    /// Both axes of a stick; read `id` (`MEDIUS_PAD_STICK_*`), `x` and `y`.
+    Stick = 3,
+    /// A trigger's pull; read `id` (`MEDIUS_PAD_TRIGGER_*`) and `x`.
+    Trigger = 4,
+    /// The gyro; read `x`, `y` and `z`.
+    Gyro = 5,
+    /// The accelerometer; read `x`, `y` and `z`.
+    Accel = 6,
+    /// An injected finger's position; read `id` (`MEDIUS_PAD_TOUCH_*`), `x` and `y`.
+    Finger = 7,
 }
 
-/// What a lock addresses: a relative axis, or a momentary usage (button/key/media).
+/// What a lock or a transform addresses: a relative axis, a momentary usage, or a game pad control that
+/// carries a value.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusLockTargetKind {
@@ -353,9 +667,74 @@ pub enum MediusLockTargetKind {
     Pan = 3,
     /// A momentary usage; read `usage`.
     Usage = 4,
+    /// A game pad's stick axis or trigger; `id` is a `MEDIUS_PAD_AXIS_*` value.
+    PadAxis = 5,
+    /// A game pad's gyro or accelerometer axis; `id` is a `MEDIUS_PAD_MOTION_*` value.
+    PadMotion = 6,
+    /// A game pad's motor; `id` is a `MEDIUS_PAD_MOTOR_*` value.
+    PadMotor = 7,
+    /// A game pad's haptic actuator; `id` is a `MEDIUS_PAD_HAPTIC_*` value. Locks alone.
+    PadHaptic = 8,
+    /// One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value. Transforms alone.
+    PadTouchAxis = 9,
+    /// A game pad's light; `id` is a `MEDIUS_PAD_LIGHT_*` value. Transforms alone, which take
+    /// `MEDIUS_PAD_LIGHT_MUTE` and `_GUIDE`.
+    PadLight = 10,
 }
 
-/// A momentary usage for `medius_device_inject`; build with the `medius_usage_*` helpers.
+/// What `medius_device_output` sets.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusOutputTargetKind {
+    /// A game pad's motor; `id` is a `MEDIUS_PAD_MOTOR_*` value.
+    PadMotor = 0,
+    /// The effect on a game pad's trigger; `id` is a `MEDIUS_PAD_TRIGGER_*` value.
+    PadTrigger = 1,
+    /// A game pad's light; `id` is a `MEDIUS_PAD_LIGHT_*` value.
+    PadLight = 2,
+    /// A keyboard's light; `id` is a `MEDIUS_KEY_LIGHT_*` value.
+    KeyLight = 3,
+}
+
+/// Which arm of a [`MediusOutputValue`] is populated.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusOutputValueKind {
+    /// A motor's level, the player lights' mask, the mute light's mode or the guide light's brightness;
+    /// read `level`.
+    Level = 0,
+    /// A keyboard's light, lit or dark; read `on`.
+    On = 1,
+    /// A pad light's colour; read `r`, `g` and `b`.
+    Colour = 2,
+    /// A trigger's effect; read `effect`.
+    Effect = 3,
+}
+
+/// What fires a `MediusClipTrigger`.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediusClipSourceKind {
+    /// A native button, key, media usage, pad button or pad finger, or a keyboard's light; read `usage`. A
+    /// `usage.id` of `MEDIUS_CATCH_ID_ANY` is any usage of its class.
+    Usage = 0,
+    /// A mouse axis, by its counts in one native report; `id` is a `MEDIUS_AXIS_*` value.
+    Axis = 1,
+    /// A stick axis or trigger; `id` is a `MEDIUS_PAD_AXIS_*` value.
+    PadAxis = 2,
+    /// A gyro or accelerometer axis; `id` is a `MEDIUS_PAD_MOTION_*` value.
+    PadMotion = 3,
+    /// One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value.
+    PadTouchAxis = 4,
+    /// What the game sends a pad; `id` is a `MEDIUS_PAD_OUTPUT_*` value. Its number is a motor's level, an
+    /// actuator's loudest sample, an effect's strength, a colour's brightest part, the player lights'
+    /// mask, the mute light's mode or the guide light's brightness.
+    PadOutput = 5,
+    /// A bus event; `id` is a `MEDIUS_BUS_EVENT_KIND_*` value.
+    Bus = 6,
+}
+
+/// A momentary usage; build with the `medius_usage_*` helpers.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusUsage {
@@ -364,12 +743,15 @@ pub struct MediusUsage {
     pub id: u16,
 }
 
-/// Which edge of a trigger usage fires its binding (matches the lock direction wire values).
+/// Which edge of a clip trigger's source fires it (matches the lock direction wire values).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusEdge {
+    /// Either edge of a usage; nothing else takes it.
     Both = 0,
+    /// A usage pressed or a light lit, or a number that goes past its level.
     Press = 1,
+    /// A usage released or a light dark, or a number that comes back. A mouse axis doesn't take it.
     Release = 2,
 }
 
@@ -385,19 +767,49 @@ pub enum MediusClipAction {
     Toggle = 5,
 }
 
-/// One clip input trigger: `on`'s `edge` drives `action`.
+/// What fires a `MediusClipTrigger`; build with the `medius_clip_source_*` helpers.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusClipSource {
+    /// A `MEDIUS_CLIP_SOURCE_KIND_*` value.
+    pub kind: u8,
+    /// Read where `kind` is `MEDIUS_CLIP_SOURCE_KIND_USAGE`.
+    pub usage: MediusUsage,
+    /// The control's id, read for any other `kind`.
+    pub id: u16,
+}
+
+/// One clip trigger: `on`'s `edge` drives `action`. The box keys triggers by `on`, `edge` and `level`'s
+/// sign.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusClipTrigger {
-    pub on: MediusUsage,
-    /// A `MEDIUS_EDGE_*` value.
+    pub on: MediusClipSource,
+    /// How far a number goes, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a usage
+    /// or a bus event.
+    pub level: i32,
+    /// A `MEDIUS_EDGE_*` value. A bus event fires on either edge.
     pub edge: u8,
     /// A `MEDIUS_CLIP_ACTION_*` value.
     pub action: u8,
+    /// Hide the control from the game PC until it's back; 0 for a bus event.
     pub consume: u8,
+    /// Fire on the first of several native reports in a row that reach the level, instead of on each. For a
+    /// mouse axis alone.
+    pub once_per_run: u8,
 }
 
-/// A relative-axis drive for `medius_device_move_axis`; build with the `medius_motion_*` helpers.
+/// The clip triggers the box holds: `entries[0..n]` (`medius_device_query_clip_triggers`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusClipTriggers {
+    /// Valid entries in `entries`.
+    pub n: u16,
+    pub entries: [MediusClipTrigger; MEDIUS_CLIP_TRIG_MAX],
+}
+
+/// What `medius_device_move_axis` moves: a mouse axis by a delta, or a game pad control to a value that
+/// stays until the next move of it. Build with the `medius_motion_*` helpers.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusMotion {
@@ -407,28 +819,81 @@ pub struct MediusMotion {
     pub dy: i16,
     pub wheel: i16,
     pub pan: i16,
+    /// The stick, trigger or finger.
+    pub id: u8,
+    /// The pad control's value: X, or a trigger's pull.
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
 }
 
-/// A lock target: an axis, or a momentary usage (`kind` is `MEDIUS_LOCK_TARGET_KIND_USAGE`).
+/// A lock or transform target; build with the `medius_lock_target_*` helpers.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusLockTarget {
     /// A `MEDIUS_LOCK_TARGET_KIND_*` value.
     pub kind: u8,
+    /// Read where `kind` is `MEDIUS_LOCK_TARGET_KIND_USAGE`.
     pub usage: MediusUsage,
+    /// The control's id, read where `kind` is one of the `MEDIUS_LOCK_TARGET_KIND_PAD_*` values.
+    pub id: u16,
 }
 
-/// The cloned device's primary kind, from its HID report descriptors and Boot declarations.
+/// What `medius_device_output` sets; build with the `medius_output_target_*` helpers.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusOutputTarget {
+    /// A `MEDIUS_OUTPUT_TARGET_KIND_*` value.
+    pub kind: u8,
+    pub id: u16,
+}
+
+/// A trigger effect to set; build with the `medius_trigger_effect_*` helpers. A zone is a tenth of the
+/// trigger's travel, 0 to 9 from rest.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusTriggerEffect {
+    /// Any `MEDIUS_PAD_EFFECT_KIND_*` value but `MEDIUS_PAD_EFFECT_KIND_OTHER`.
+    pub kind: u8,
+    /// First zone of the effect.
+    pub start: u8,
+    /// Last zone of the effect.
+    pub end: u8,
+    /// 1 to 8.
+    pub strength: u8,
+    /// 1 to 255, for a vibration alone.
+    pub hz: u8,
+}
+
+/// Value `medius_device_output` sets; build with the `medius_output_value_*` helpers.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusOutputValue {
+    /// A `MEDIUS_OUTPUT_VALUE_KIND_*` value.
+    pub kind: u8,
+    pub level: i32,
+    pub on: u8,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub effect: MediusTriggerEffect,
+}
+
+/// The cloned device's primary kind, from its descriptors.
 ///
-/// A device with both kinds reads keyboard if it has a full key bitmap (unless it declares Boot for
-/// both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no full key bitmap
-/// and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard), kept per device.
+/// A device with a mouse and a keyboard reads keyboard if it has a full key bitmap (unless it
+/// declares Boot for both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no
+/// full key bitmap and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard),
+/// kept per device. A mouse or keyboard that also presents a game pad keeps its kind;
+/// `medius_caps_has_pad` finds the pad.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusDeviceKind {
     Unknown = 0,
     Keyboard = 1,
     Mouse = 2,
+    /// A game pad.
+    Pad = 3,
 }
 
 /// Decoded firmware version; `mac` is the device chip's base MAC, a stable per-box identity.
@@ -498,8 +963,10 @@ pub struct MediusHealth {
     pub rewrite_on: u8,
     /// The clone serves a patched descriptor set.
     pub patch_on: u8,
-    /// A field transform is active.
+    /// The transform table is non-empty.
     pub transform_on: u8,
+    /// A game pad is attached, cloned and injectable. On a dongle, a pad is connected to it.
+    pub pad_attached: u8,
 }
 
 /// Cloned device mouse capabilities.
@@ -525,6 +992,31 @@ pub struct MediusKbdCaps {
     pub has_consumer: u8,
     pub has_system: u8,
     pub has_report_id: u8,
+    /// `MEDIUS_KEY_LIGHT_*` usages the keyboard has, one bit each:
+    /// `caps.keyboard.lights >> MEDIUS_KEY_LIGHT_CAPS_LOCK & 1`.
+    pub lights: u64,
+}
+
+/// Cloned game pad capabilities. Each mask holds one bit per wire id:
+/// `caps.pad.buttons >> MEDIUS_PAD_BUTTON_GUIDE & 1`.
+///
+/// The fields read the same while a dongle has no pad connected; `MediusHealth::pad_attached` says
+/// whether one is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusPadCaps {
+    /// A `MEDIUS_PAD_KIND_*` value.
+    pub kind: u8,
+    /// `MEDIUS_PAD_BUTTON_*` ids the pad has.
+    pub buttons: u64,
+    /// `MEDIUS_PAD_AXIS_*` ids the pad has.
+    pub axes: u8,
+    /// `MEDIUS_PAD_MOTION_*` ids the pad has.
+    pub motion: u8,
+    /// `MEDIUS_PAD_TOUCH_*` ids the pad has.
+    pub touch: u8,
+    /// `MEDIUS_PAD_OUTPUT_*` ids the pad has.
+    pub outputs: u16,
 }
 
 /// Cloned device capabilities.
@@ -535,6 +1027,8 @@ pub struct MediusCaps {
     pub keyboard: MediusKbdCaps,
     pub mouse_change_driven: u8,
     pub kbd_change_driven: u8,
+    /// All-zero when the clone has no pad.
+    pub pad: MediusPadCaps,
 }
 
 /// The cloned device's USB identity, primary kind, and product string.
@@ -582,10 +1076,16 @@ pub struct MediusStats {
     pub host_rx_drops: u32,
     /// Relayed traffic and commands that went no further, never native input.
     pub relay_drops: u32,
-    /// Times the box released host-set session state. 0 at boot; wraps, so compare for inequality.
+    /// Times the box released host-set session state, or a pad connected after it discarded a press, move
+    /// or output for want of one. 0 at boot; wraps, so compare for inequality.
     pub session: u16,
     /// Restarts of the host chip since the device chip booted.
     pub host_restarts: u16,
+    /// Audio packets lost from the real device to the PC (a game pad's microphone).
+    pub audio_in_drops: u32,
+    /// Audio packets lost from the PC to the real device (a game pad's speaker, headset and haptic
+    /// actuators).
+    pub audio_out_drops: u32,
 }
 
 /// One entry in a decoded `RESP(LOCKS)`: the locked target and which edges are locked.
@@ -593,6 +1093,7 @@ pub struct MediusStats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusLockEntry {
     pub target: MediusLockTarget,
+    /// Every usage of `target.usage.kind`. The box reports a pad blanket control by control instead.
     pub is_blanket: bool,
     /// A `MEDIUS_DIRECTION_*` value: the direction of the target this entry weighs. A byte, not
     /// `MediusDirection`, so the boundary can validate it; C++ (`enum : uint8_t`) needs a cast to
@@ -604,7 +1105,7 @@ pub struct MediusLockEntry {
     ///
     /// This is the figure the box applies, which can differ from the one sent. In
     /// `MEDIUS_BEARING_MODE_VECTOR` one relative scale (the lower of X's and Y's) governs both
-    /// axes, and both relative entries carry it.
+    /// axes, and both relative entries carry it. Each stick of a pad does the same.
     pub scale: i16,
 }
 
@@ -626,7 +1127,7 @@ pub struct MediusCatchFilter {
     pub id: u16,
     /// A `MEDIUS_DIRECTION_*` value: press/release edge, delta sign, or IN/OUT on traffic classes.
     pub direction: u8,
-    /// Bytes kept per event; 0 keeps the whole packet. Traffic classes only: an input class carries
+    /// Bytes kept per event; 0 keeps the whole packet. Traffic classes only: any other class carries
     /// no packet, so a non-zero capture on one is refused at subscribe time.
     pub capture: u8,
 }
@@ -658,7 +1159,7 @@ pub struct MediusClockEstimate {
 }
 
 /// Decoded `RESP(CATCH)`: the live subscription table in `entries[0..n]`, its drop counts, and the
-/// measured inter-chip clock estimate.
+/// measured inter-chip clock estimate. A filter on a usage has its whole class in the table.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusCatchState {
@@ -676,8 +1177,14 @@ pub struct MediusCatchState {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusImperfectStatus {
+    /// The opt-in: the box may clone a device it can't clone faithfully.
     pub allowed: u8,
+    /// The attached device has >6 HID interfaces, or more IN endpoints live at once than the box's 4
+    /// transmit FIFOs.
     pub over_capacity: u8,
+    /// The live clone is imperfect: an opted-in device the box can't clone faithfully, a forced
+    /// rate, or a served descriptor-patch set. Also set with nothing cloned, if the box refused the
+    /// attached device because it could only clone it imperfectly.
     pub clone_imperfect: u8,
 }
 
@@ -908,17 +1415,19 @@ pub struct MediusPatchSet {
     pub entries: [MediusPatchEntry; MEDIUS_MAX_PATCH_ENTRIES],
 }
 
-// Field transforms (§3.15): faithful swaps and remaps of fields the clone already declares, on the
-// semantic path. Not gated on the imperfect-clone opt-in.
+// Transforms (§3.15): one control the clone declares given to another, on the semantic path. Not gated on
+// the imperfect-clone opt-in.
 
-/// What a `MediusTransform` does to its fields (§3.15), as its `op` byte.
+/// What a `MediusTransform` does (§3.15), as its `op` byte.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusTransformOp {
-    /// Move a source field's value into a destination, clearing the source.
+    /// The destination gets the source, and the source reads as untouched.
     Remap = 0,
-    /// Exchange two axes: both are read before either is written, unlike two remaps.
+    /// Two controls of one kind exchanged: two remaps, one each way.
     Swap = 1,
+    /// The destination gets the source, and the source stays.
+    Copy = 2,
 }
 
 // `op` crosses as a `u8` the crate's `TransformOp` decodes: a mismatch is a wrong transform on the
@@ -926,23 +1435,40 @@ pub enum MediusTransformOp {
 const _: () = {
     assert!(MediusTransformOp::Remap as u8 == medius::TransformOp::Remap.as_u8());
     assert!(MediusTransformOp::Swap as u8 == medius::TransformOp::Swap.as_u8());
+    assert!(MediusTransformOp::Copy as u8 == medius::TransformOp::Copy.as_u8());
 };
 
-/// One field transform: an `op`, the `source` field it reads and the `dest` field it writes.
+/// One transform: an `op`, the `source` control it reads and the `dest` control it writes. Build with the
+/// `medius_transform_*` helpers, which set the pair's default `amount`.
+///
+/// What it does depends on the kind of control at each end. A switch is a button, key, media usage, finger
+/// or keyboard light; motion is a mouse axis; a value is a stick axis, trigger, motion axis, finger axis,
+/// motor, or the mute or guide light.
+///
+/// | Source | To a switch | To a value | To motion |
+/// |---|---|---|---|
+/// | Switch | down while the source is | `amount` while down | `amount` counts a second while down |
+/// | Value | down while past `level` | source x factor | source x factor, in counts a second |
+/// | Motion | one press for each `level` counts | counts a second x factor | source x factor |
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusTransform {
     /// One of `MEDIUS_TRANSFORM_OP_*`. A byte, not `MediusTransformOp`, so the boundary can
     /// validate it; C++ (`enum : uint8_t`) needs a cast to assign it to one.
     pub op: u8,
-    /// The field read.
+    /// The control read.
     pub source: MediusLockTarget,
-    /// The field written.
+    /// The control written.
     pub dest: MediusLockTarget,
+    /// Level a value is past, or the counts for each press, with a sign; 0 where the pair takes none.
+    pub level: i32,
+    /// What a switch gives, or a factor in 65536ths; 0 where the pair takes none.
+    pub amount: i32,
 }
 
-/// Decoded `RESP(TRANSFORMS)` (§4.18): the transform table in `entries[0..n]`, in installation
-/// order, each in the shape `medius_device_transform` takes.
+/// Decoded `RESP(TRANSFORMS)` (§4.18): the transform table in `entries[0..n]`, each in the shape
+/// `medius_device_transform` takes. Each reads the native value, and what several give one control adds
+/// up, so their order doesn't matter.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MediusTransforms {
@@ -1032,8 +1558,8 @@ pub struct MediusClipStatus {
     pub held: [MediusUsage; MEDIUS_MAX_USAGES],
 }
 
-/// Most input triggers in a `MediusClipSettings` (firmware `CLIP_TRIG_MAX`).
-pub const MEDIUS_CLIP_TRIG_MAX: usize = 8;
+/// Most triggers in a `MediusClipTriggers` (firmware `CLIP_TRIG_MAX`).
+pub const MEDIUS_CLIP_TRIG_MAX: usize = 32;
 /// Most packet triggers in a `MediusClipSettings` (firmware `CLIP_PKT_TRIG_MAX`).
 pub const MEDIUS_CLIP_PKT_TRIG_MAX: usize = 8;
 /// Match bytes the box holds across all clip packet triggers (firmware `CLIP_PKT_MATCH_POOL`).
@@ -1044,12 +1570,19 @@ pub const MEDIUS_MAX_PKT_MATCH: usize = 16;
 pub const MEDIUS_CLIP_EDGES_MAX: usize = 8;
 /// Most raw reports per `MediusClipFrame` (firmware `CLIP_RAW_MAX`).
 pub const MEDIUS_CLIP_RAW_MAX: usize = 8;
+/// Most pad moves per `MediusClipFrame` (firmware `CLIP_MOVES_MAX`).
+pub const MEDIUS_CLIP_MOVES_MAX: usize = 16;
+/// Most outputs per `MediusClipFrame` (firmware `CLIP_OUTS_MAX`).
+pub const MEDIUS_CLIP_OUTPUTS_MAX: usize = 16;
 /// Most bytes a `MediusClipFrame` encodes to: one `CLIP_APPEND` payload.
 pub const MEDIUS_CLIP_ENTRY_MAX: usize = 512;
 
 const _: () = {
     assert!(MEDIUS_CLIP_EDGES_MAX == medius::CLIP_EDGES_MAX);
     assert!(MEDIUS_CLIP_RAW_MAX == medius::CLIP_RAW_MAX);
+    assert!(MEDIUS_CLIP_MOVES_MAX == medius::CLIP_MOVES_MAX);
+    assert!(MEDIUS_CLIP_OUTPUTS_MAX == medius::CLIP_OUTPUTS_MAX);
+    assert!(MEDIUS_CLIP_TRIG_MAX == medius::CLIP_TRIG_MAX);
     assert!(MEDIUS_CLIP_ENTRY_MAX == medius::CLIP_ENTRY_MAX);
     assert!(MEDIUS_CLIP_PKT_TRIG_MAX == medius::CLIP_PKT_TRIG_MAX);
     assert!(MEDIUS_CLIP_PKT_MATCH_POOL == medius::CLIP_PKT_MATCH_POOL);
@@ -1118,7 +1651,8 @@ pub struct MediusClipPacketTrigger {
     pub hits: u16,
 }
 
-/// Clip configuration from `RESP(CLIP)`: autolock scope, loop/retain scalars, both trigger kinds.
+/// Clip configuration from `RESP(CLIP)`: autolock scope, loop/retain scalars and packet triggers.
+/// `medius_device_query_clip_triggers` reads the other trigger kind.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MediusClipSettings {
@@ -1130,10 +1664,6 @@ pub struct MediusClipSettings {
     /// Whether clip motion rides native reports (`medius_clip_set_ride`). 0 (the default) emits it
     /// at once.
     pub ride: u8,
-    /// Input triggers.
-    pub triggers: [MediusClipTrigger; MEDIUS_CLIP_TRIG_MAX],
-    /// Valid entries in `triggers`.
-    pub n: u8,
     /// Packet triggers in box order, each with its `hits`.
     pub packet_triggers: [MediusClipPacketTrigger; MEDIUS_CLIP_PKT_TRIG_MAX],
     /// Valid entries in `packet_triggers`.
@@ -1193,14 +1723,16 @@ pub struct MediusMotionEvent {
     pub pan: i16,
 }
 
-/// One held-usage snapshot: every held usage of one class in `usages[0..n]`.
+/// One held-usage snapshot: every held usage of one class that the stream watches, in `usages[0..n]`. Any
+/// change in the class gives one, so a list can repeat.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MediusUsageEvent {
     /// The snapshot's class, a `MEDIUS_CLASS_*` value; set even when `n == 0` (the snapshot for the
     /// release of the last held usage).
     pub class: u8,
-    /// A `MEDIUS_DIRECTION_*` value: the edge that produced this snapshot.
+    /// A `MEDIUS_DIRECTION_*` value: the edge that produced this snapshot, or `MEDIUS_DIRECTION_BOTH` for
+    /// what is held as the stream starts.
     pub direction: u8,
     pub n: u16,
     pub usages: [MediusUsage; MEDIUS_MAX_USAGES],
@@ -1273,6 +1805,95 @@ pub struct MediusBusEvent {
     pub alt: u8,
 }
 
+/// A game pad's sticks and triggers. Carries all six; an axis the pad lacks reads 0.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusPadAxisEvent {
+    /// Left stick X (right positive).
+    pub left_x: i16,
+    /// Left stick Y (down positive).
+    pub left_y: i16,
+    /// Right stick X (right positive).
+    pub right_x: i16,
+    /// Right stick Y (down positive).
+    pub right_y: i16,
+    /// Left trigger (0 at rest, 65535 fully pulled).
+    pub left_trigger: u16,
+    /// Right trigger (0 at rest, 65535 fully pulled).
+    pub right_trigger: u16,
+}
+
+/// A game pad's gyro, in thousandths of a degree a second, and accelerometer, in millionths of g.
+/// Carries all six; an axis the pad lacks reads 0.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusPadMotionEvent {
+    pub gyro_x: i32,
+    pub gyro_y: i32,
+    pub gyro_z: i32,
+    pub accel_x: i32,
+    pub accel_y: i32,
+    pub accel_z: i32,
+}
+
+/// A finger's contact and position on a game pad's touchpad.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusPadTouchEvent {
+    /// A `MEDIUS_PAD_TOUCH_*` value.
+    pub finger: u8,
+    /// 1 when the finger is on the pad.
+    pub down: u8,
+    /// 0 at the left edge, 65535 at the right. The last position once the finger lifts, as `y` is.
+    pub x: u16,
+    /// 0 at the top edge, 65535 at the bottom.
+    pub y: u16,
+}
+
+/// Bytes of a trigger effect as the game wrote it (`MediusPadEffect::raw`).
+pub const MEDIUS_PAD_EFFECT_BYTES: usize = 11;
+
+/// A trigger effect the game set. A zone is a tenth of the trigger's travel, 0 to 9 from rest.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusPadEffect {
+    /// A `MEDIUS_PAD_EFFECT_KIND_*` value.
+    pub kind: u8,
+    /// First zone of the effect.
+    pub start: u8,
+    /// Last zone of the effect.
+    pub end: u8,
+    /// 1 to 8, the strongest zone's; 0 when the kind has none.
+    pub strength: u8,
+    /// Vibration frequency in Hz; 0 for any other kind.
+    pub hz: u8,
+    /// A mode byte and ten parameters.
+    pub raw: [u8; MEDIUS_PAD_EFFECT_BYTES],
+}
+
+/// An output the game set on a game pad, ahead of a lock or a `medius_device_output` on it. A field
+/// `output` doesn't use reads 0.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediusPadOutputEvent {
+    /// A `MEDIUS_PAD_OUTPUT_*` value.
+    pub output: u8,
+    /// A motor's level (0 to 65535), a haptic actuator's loudest sample since the event before (0 to
+    /// 32768), the player lights (one bit a light), the mute light (0 off, 1 on, 2 pulsing), or the
+    /// guide light's brightness.
+    pub level: u16,
+    /// How long a motor's level lasts, or `MEDIUS_PAD_DURATION_NONE`.
+    pub duration_ms: u16,
+    /// Red, for `MEDIUS_PAD_OUTPUT_LIGHT_COLOUR`.
+    pub r: u8,
+    /// Green, for `MEDIUS_PAD_OUTPUT_LIGHT_COLOUR`.
+    pub g: u8,
+    /// Blue, for `MEDIUS_PAD_OUTPUT_LIGHT_COLOUR`.
+    pub b: u8,
+    /// The effect in force, for `MEDIUS_PAD_OUTPUT_EFFECT_LEFT` and `_RIGHT`.
+    pub effect: MediusPadEffect,
+}
+
 /// The populated arm of a [`MediusCatchEvent`]; read the field matching the event's `kind`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1280,9 +1901,13 @@ pub union MediusCatchEventData {
     pub motion: MediusMotionEvent,
     pub usages: MediusUsageEvent,
     pub traffic: MediusTrafficEvent,
+    pub pad_axes: MediusPadAxisEvent,
+    pub pad_motion: MediusPadMotionEvent,
+    pub pad_touch: MediusPadTouchEvent,
+    pub pad_output: MediusPadOutputEvent,
 }
 
-/// One catch-stream event. Read `data.motion` / `data.usages` / `data.traffic` per `kind`.
+/// One catch-stream event. Read the arm of `data` that `kind` names.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MediusCatchEvent {
@@ -1307,19 +1932,26 @@ pub enum MediusInputKind {
     Release = 1,
     /// A relative-motion report; read `dx`/`dy`/`dz`/`pan`.
     Motion = 2,
+    /// A game pad's sticks and triggers, after one of them changed; read `pad_axes`.
+    PadAxes = 3,
+    /// A game pad's gyro and accelerometer; read `pad_motion`.
+    PadMotion = 4,
+    /// A finger's contact or position on a game pad's touchpad; read `pad_touch`.
+    PadTouch = 5,
 }
 
-/// One decoded input event: a press or release edge, or a motion report.
+/// One decoded input event: a press or release edge, a motion report, or a game pad's values.
 /// `medius_device_input_events` diffs the box's held-usage snapshots into these.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusInputEvent {
     pub kind: MediusInputKind,
-    /// The report's arrival stamp, in the `clock` chip's microseconds.
+    /// When the report arrived, or the box sent the starting state, in the `clock` chip's microseconds.
     pub ts_us: u32,
-    /// Which chip's clock stamped it; always `MEDIUS_CLOCK_DOMAIN_HOST_CHIP` for native input.
+    /// `MEDIUS_CLOCK_DOMAIN_HOST_CHIP`, or `MEDIUS_CLOCK_DOMAIN_DEVICE_CHIP` for what a starting state yields
+    /// and the releases on a bus reset or a configuration switch.
     pub clock: MediusClockDomain,
-    /// The usage this is an edge on; unset for `MEDIUS_INPUT_KIND_MOTION`.
+    /// The usage this is an edge on; unset unless `kind` is `MEDIUS_INPUT_KIND_PRESS` or `_RELEASE`.
     pub usage: MediusUsage,
     /// Relative X this report (right positive); 0 unless `kind` is `MEDIUS_INPUT_KIND_MOTION`.
     pub dx: i16,
@@ -1329,6 +1961,12 @@ pub struct MediusInputEvent {
     pub dz: i16,
     /// AC Pan delta this report (right positive); 0 unless `kind` is `MEDIUS_INPUT_KIND_MOTION`.
     pub pan: i16,
+    /// All-zero unless `kind` is `MEDIUS_INPUT_KIND_PAD_AXES`.
+    pub pad_axes: MediusPadAxisEvent,
+    /// All-zero unless `kind` is `MEDIUS_INPUT_KIND_PAD_MOTION`.
+    pub pad_motion: MediusPadMotionEvent,
+    /// All-zero unless `kind` is `MEDIUS_INPUT_KIND_PAD_TOUCH`.
+    pub pad_touch: MediusPadTouchEvent,
 }
 
 /// One event placed on this machine's clock by a `MediusTimeline`.

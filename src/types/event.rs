@@ -1,9 +1,12 @@
-//! The three catch event frames (§4.10), decoded.
+//! The catch event frames (§4.10, §4.19), decoded; a game pad's values are in `pad_event`.
 
 use crate::protocol::opcode::{
     CATCH_CTRL_MASK, CATCH_CTRL_NAK, CATCH_CTRL_OK, CATCH_CTRL_STALL, CATCH_F_RULE, CATCH_F_ZLP,
 };
-use crate::types::{Axis, CatchClass, Class, ClockDomain, Direction, TransferStatus, Usage};
+use crate::types::{
+    Axis, CatchClass, Class, ClockDomain, Direction, PadAxisEvent, PadMotionEvent, PadOutputEvent,
+    PadTouchEvent, TransferStatus, Usage,
+};
 
 /// Catch event frame header width: `ts_us` (u32) then the clock domain.
 pub(crate) const EVENT_HDR: usize = 5;
@@ -60,22 +63,25 @@ impl MotionEvent {
 
 /// Held-usage snapshot catch event, a `USAGE_EVENT` frame (§4.10).
 ///
-/// Lists everything held in the class, so the release of usage U is the snapshot without U.
+/// Lists every held usage of the class that the stream watches, so the release of usage U is the snapshot
+/// without U.
 ///
-/// It lists what the box's table matched: the union of every subscription in this process. A stream
-/// watching one key therefore receives other keys once unrelated code widens the table.
-/// [`Device::input_events`](crate::Device::input_events) filters to the requested addresses and
-/// yields press and release edges; decode snapshots directly only for the raw held set.
+/// Any change in the class gives one: a stream watching one key gets its list again, unchanged, when
+/// another key goes down. [`Device::input_events`](crate::Device::input_events) yields press and release
+/// edges instead.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UsageSnapshot {
-    /// When the real device's report arrived, in that chip's microseconds.
+    /// When the real device's report arrived, the PC wrote a keyboard's lights, or the box sent the
+    /// starting state, in the stamping chip's microseconds.
     pub ts_us: u32,
-    /// Always [`ClockDomain::HostChip`].
+    /// [`ClockDomain::HostChip`], or [`ClockDomain::DeviceChip`] for a keyboard's lights, a starting state
+    /// and a class emptied by a bus reset or a configuration switch.
     pub clock: ClockDomain,
     /// Snapshot class.
     pub class: Class,
     /// Edge that produced this snapshot: the subscribed set grew ([`Direction::PRESS`]) or shrank
-    /// ([`Direction::RELEASE`]).
+    /// ([`Direction::RELEASE`]). [`Direction::Both`] is the state at the start of a subscription, which
+    /// isn't an edge.
     pub direction: Direction,
     /// Held usages, all of `class`.
     pub usages: Vec<Usage>,
@@ -126,6 +132,58 @@ pub enum BusEvent {
     CloneUp,
     /// The clone stopped.
     CloneDown,
+}
+
+impl BusEvent {
+    /// The event without its fields.
+    pub fn kind(self) -> BusEventKind {
+        match self {
+            BusEvent::Reset => BusEventKind::Reset,
+            BusEvent::Suspend => BusEventKind::Suspend,
+            BusEvent::Resume => BusEventKind::Resume,
+            BusEvent::Configured(_) => BusEventKind::Configured,
+            BusEvent::Deconfigured => BusEventKind::Deconfigured,
+            BusEvent::SetInterface { .. } => BusEventKind::SetInterface,
+            BusEvent::DeviceAttached => BusEventKind::DeviceAttached,
+            BusEvent::DeviceDetached => BusEventKind::DeviceDetached,
+            BusEvent::CloneUp => BusEventKind::CloneUp,
+            BusEvent::CloneDown => BusEventKind::CloneDown,
+        }
+    }
+}
+
+/// [`BusEvent`] without its fields: what a [`ClipTrigger`](crate::ClipTrigger) names.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BusEventKind {
+    Reset = 0,
+    Suspend = 1,
+    Resume = 2,
+    Configured = 3,
+    Deconfigured = 4,
+    SetInterface = 5,
+    DeviceAttached = 6,
+    DeviceDetached = 7,
+    CloneUp = 8,
+    CloneDown = 9,
+}
+
+impl BusEventKind {
+    pub(crate) fn from_u8(v: u8) -> Option<BusEventKind> {
+        Some(match v {
+            0 => BusEventKind::Reset,
+            1 => BusEventKind::Suspend,
+            2 => BusEventKind::Resume,
+            3 => BusEventKind::Configured,
+            4 => BusEventKind::Deconfigured,
+            5 => BusEventKind::SetInterface,
+            6 => BusEventKind::DeviceAttached,
+            7 => BusEventKind::DeviceDetached,
+            8 => BusEventKind::CloneUp,
+            9 => BusEventKind::CloneDown,
+            _ => return None,
+        })
+    }
 }
 
 /// Handshake the game PC received for a control transaction.
@@ -254,21 +312,20 @@ impl TrafficEvent {
         }
         let a = self.bytes.first().copied().unwrap_or(0);
         let b = self.bytes.get(1).copied().unwrap_or(0);
-        Some(match self.flags {
-            0 => BusEvent::Reset,
-            1 => BusEvent::Suspend,
-            2 => BusEvent::Resume,
-            3 => BusEvent::Configured(a),
-            4 => BusEvent::Deconfigured,
-            5 => BusEvent::SetInterface {
+        Some(match BusEventKind::from_u8(self.flags)? {
+            BusEventKind::Reset => BusEvent::Reset,
+            BusEventKind::Suspend => BusEvent::Suspend,
+            BusEventKind::Resume => BusEvent::Resume,
+            BusEventKind::Configured => BusEvent::Configured(a),
+            BusEventKind::Deconfigured => BusEvent::Deconfigured,
+            BusEventKind::SetInterface => BusEvent::SetInterface {
                 interface: a,
                 alt: b,
             },
-            6 => BusEvent::DeviceAttached,
-            7 => BusEvent::DeviceDetached,
-            8 => BusEvent::CloneUp,
-            9 => BusEvent::CloneDown,
-            _ => return None,
+            BusEventKind::DeviceAttached => BusEvent::DeviceAttached,
+            BusEventKind::DeviceDetached => BusEvent::DeviceDetached,
+            BusEventKind::CloneUp => BusEvent::CloneUp,
+            BusEventKind::CloneDown => BusEvent::CloneDown,
         })
     }
 
@@ -297,16 +354,32 @@ impl TrafficEvent {
 /// wrap every ~71.6 minutes. [`Timeline`](crate::Timeline) turns a stamp into an
 /// [`Instant`](std::time::Instant).
 ///
-/// Idle polls are never reported: a device reporting at every poll interval produces events only
-/// when something subscribed changes.
+/// A stream starts with the box's state (the starting state): a snapshot for each class it watches, with
+/// [`Direction::Both`], and the current sticks, triggers, fingers and outputs it watches. An output the
+/// game hasn't set gives nothing. For a class another stream already watches, the state is the class's last
+/// event, with that event's stamp. The state comes again after a reconnect or a session release, whose
+/// changes went unseen.
+///
+/// Idle polls are never reported: a device reporting at every poll interval produces events only when
+/// something subscribed changes. The exception is [`PadMotion`](Self::PadMotion), which arrives with every
+/// native report that carries motion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CatchEvent {
     /// Relative-axis event: cursor, wheel or pan motion.
     Motion(MotionEvent),
-    /// Held-usage snapshot for one class (buttons, keys, or media).
+    /// Held-usage snapshot for one class (buttons, keys, media, pad buttons, pad fingers or a keyboard's
+    /// lights).
     Usages(UsageSnapshot),
     /// Byte-oriented traffic: HID, vendor endpoints, control transactions, emitted bytes, or bus.
     Traffic(TrafficEvent),
+    /// A game pad's sticks and triggers.
+    PadAxes(PadAxisEvent),
+    /// A game pad's gyro and accelerometer.
+    PadMotion(PadMotionEvent),
+    /// A finger on a game pad's touchpad: its contact and position.
+    PadTouch(PadTouchEvent),
+    /// An output the game set on a game pad.
+    PadOutput(PadOutputEvent),
 }
 
 impl CatchEvent {
@@ -316,6 +389,10 @@ impl CatchEvent {
             CatchEvent::Motion(m) => m.ts_us,
             CatchEvent::Usages(u) => u.ts_us,
             CatchEvent::Traffic(t) => t.ts_us,
+            CatchEvent::PadAxes(p) => p.ts_us,
+            CatchEvent::PadMotion(p) => p.ts_us,
+            CatchEvent::PadTouch(p) => p.ts_us,
+            CatchEvent::PadOutput(p) => p.ts_us,
         }
     }
 
@@ -325,6 +402,10 @@ impl CatchEvent {
             CatchEvent::Motion(m) => m.clock,
             CatchEvent::Usages(u) => u.clock,
             CatchEvent::Traffic(t) => t.clock,
+            CatchEvent::PadAxes(p) => p.clock,
+            CatchEvent::PadMotion(p) => p.clock,
+            CatchEvent::PadTouch(p) => p.clock,
+            CatchEvent::PadOutput(p) => p.clock,
         }
     }
 
@@ -334,35 +415,52 @@ impl CatchEvent {
             CatchEvent::Motion(_) => CatchClass::Axis,
             CatchEvent::Usages(u) => u.class.into(),
             CatchEvent::Traffic(t) => t.class,
+            CatchEvent::PadAxes(_) => CatchClass::PadAxis,
+            CatchEvent::PadMotion(_) => CatchClass::PadMotion,
+            CatchEvent::PadTouch(_) => CatchClass::PadTouch,
+            CatchEvent::PadOutput(_) => CatchClass::PadOutput,
         }
     }
 
     /// Address within the class, when the event names one.
     ///
-    /// `None` for both input variants: a motion report can move four axes at once, and a snapshot is
-    /// the class's whole held set. See [`MotionEvent::axes`] and [`UsageSnapshot::usages`].
+    /// `None` for a variant that carries its whole class: a motion report can move four axes at once, a
+    /// snapshot is the class's whole held set, and [`PadAxes`](Self::PadAxes) and
+    /// [`PadMotion`](Self::PadMotion) carry every axis. See [`MotionEvent::axes`] and
+    /// [`UsageSnapshot::usages`].
     pub fn id(&self) -> Option<u16> {
         match self {
-            CatchEvent::Motion(_) | CatchEvent::Usages(_) => None,
+            CatchEvent::Motion(_)
+            | CatchEvent::Usages(_)
+            | CatchEvent::PadAxes(_)
+            | CatchEvent::PadMotion(_) => None,
             CatchEvent::Traffic(t) => Some(t.id),
+            CatchEvent::PadTouch(p) => Some(p.finger.as_u16()),
+            CatchEvent::PadOutput(p) => Some(p.output().as_u16()),
         }
     }
 
     /// Edge, sign or flow this event arrived on. [`Direction::Both`] for motion, where one report can
-    /// move X positive and Y negative; [`MotionEvent::axes`] gives per-axis signs.
+    /// move X positive and Y negative; [`MotionEvent::axes`] gives per-axis signs. [`Direction::Both`]
+    /// for the four game pad variants, which carry values.
     pub fn direction(&self) -> Direction {
         match self {
-            CatchEvent::Motion(_) => Direction::Both,
             CatchEvent::Usages(u) => u.direction,
             CatchEvent::Traffic(t) => t.direction,
+            CatchEvent::Motion(_)
+            | CatchEvent::PadAxes(_)
+            | CatchEvent::PadMotion(_)
+            | CatchEvent::PadTouch(_)
+            | CatchEvent::PadOutput(_) => Direction::Both,
         }
     }
 
-    /// Captured packet bytes; empty for the two decoded input variants, which carry no packet.
+    /// Captured packet bytes; empty for every variant but [`Traffic`](Self::Traffic), as the rest carry
+    /// no packet.
     pub fn bytes(&self) -> &[u8] {
         match self {
-            CatchEvent::Motion(_) | CatchEvent::Usages(_) => &[],
             CatchEvent::Traffic(t) => &t.bytes,
+            _ => &[],
         }
     }
 }

@@ -1,9 +1,10 @@
 //! Input vocabulary: a momentary [`Usage`] (`(class, id)`) and a relative [`Axis`].
 
 use crate::protocol::opcode::{
-    INJ_BTN, INJ_KEY, INJ_MEDIA, LOCK_AXIS_PAN, LOCK_AXIS_WHEEL, LOCK_AXIS_X, LOCK_AXIS_Y,
+    CLS_KEY_LIGHT, CLS_PAD_BTN, CLS_PAD_TOUCH, INJ_BTN, INJ_KEY, INJ_MEDIA, LOCK_AXIS_PAN,
+    LOCK_AXIS_WHEEL, LOCK_AXIS_X, LOCK_AXIS_Y,
 };
-use crate::types::{Button, Key, MediaKey};
+use crate::types::{Button, Key, KeyLight, MediaKey, PadButton, PadTouch};
 
 /// Class of a momentary [`Usage`]; the discriminant is the wire `class` byte (as in `INJECT`).
 #[repr(u8)]
@@ -15,6 +16,13 @@ pub enum Class {
     Key = INJ_KEY,
     /// Media / Consumer usage (id = 16-bit Consumer usage).
     Media = INJ_MEDIA,
+    /// Game pad button (id = [`PadButton`]).
+    PadButton = CLS_PAD_BTN,
+    /// Finger on a game pad's touchpad (id = [`PadTouch`]).
+    PadTouch = CLS_PAD_TOUCH,
+    /// Light on a keyboard (id = HID LED usage), held while it's lit. The PC sets it, so injects and locks
+    /// refuse one: set it with [`output`](crate::Device::output).
+    KeyLight = CLS_KEY_LIGHT,
 }
 
 impl Class {
@@ -29,22 +37,28 @@ impl Class {
             INJ_BTN => Class::Button,
             INJ_KEY => Class::Key,
             INJ_MEDIA => Class::Media,
+            CLS_PAD_BTN => Class::PadButton,
+            CLS_PAD_TOUCH => Class::PadTouch,
+            CLS_KEY_LIGHT => Class::KeyLight,
             _ => return None,
         })
     }
 }
 
-/// Momentary input usage: a `(class, id)` pair (button, key or media usage).
+/// Momentary usage: a `(class, id)` pair (button, key, media usage, pad button, pad finger or keyboard
+/// light).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Usage {
     /// Input class.
     pub class: Class,
-    /// Class-specific id (button id / HID keycode / 16-bit Consumer usage).
+    /// Class-specific id (button id / HID keycode / 16-bit Consumer usage / pad button / pad finger / HID
+    /// LED usage).
     pub id: u16,
 }
 
 impl Usage {
-    /// Usage from an explicit class and id.
+    /// Usage from an explicit class and id. Injects, locks, clips and transforms refuse a pad id no
+    /// constant names, and a light outside 1 to 63.
     pub const fn new(class: Class, id: u16) -> Usage {
         Usage { class, id }
     }
@@ -88,6 +102,21 @@ impl From<Key> for Usage {
 impl From<MediaKey> for Usage {
     fn from(m: MediaKey) -> Usage {
         Usage::new(Class::Media, m.usage())
+    }
+}
+impl From<PadButton> for Usage {
+    fn from(b: PadButton) -> Usage {
+        Usage::new(Class::PadButton, b.as_u16())
+    }
+}
+impl From<PadTouch> for Usage {
+    fn from(t: PadTouch) -> Usage {
+        Usage::new(Class::PadTouch, t.as_u16())
+    }
+}
+impl From<KeyLight> for Usage {
+    fn from(l: KeyLight) -> Usage {
+        Usage::new(Class::KeyLight, l.as_u16())
     }
 }
 

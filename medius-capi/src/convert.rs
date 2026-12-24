@@ -4,17 +4,22 @@ use std::os::raw::c_char;
 use std::time::Duration;
 
 use medius::{
-    Action, Axis, Bearing, BearingMode, Blanket, BoxInfo, Button, Caps, CatchClass, CatchEntry,
-    CatchEvent, CatchFilter, CatchState, ChipFirmware, Class, ClipPacketTrigger,
-    ClipPacketTriggerEntry, ClipState, ClipStatus, ClockDomain, ClockEstimate, CountersSnapshot,
-    DeviceInfo, DeviceKind, Direction, EmitPace, EmitPaceStatus, FirmwareInfo, Health, ImageState,
-    ImperfectStatus, Input, InputEvent, KbdCaps, Key, LedMode, LedTarget, LockEntry, LockScope,
-    LockTarget, Locks, LogLevel, LogLine, MediaKey, Motion, MouseCaps, MoveTiming, Patch,
+    Action, Axis, Bearing, BearingMode, Blanket, BoxInfo, BusEventKind, Button, Caps, CatchClass,
+    CatchEntry, CatchEvent, CatchFilter, CatchState, ChipFirmware, Class, ClipPacketTrigger,
+    ClipPacketTriggerEntry, ClipSource, ClipState, ClipStatus, ClipTrigger, ClockDomain,
+    ClockEstimate, CountersSnapshot, DeviceInfo, DeviceKind, Direction, EmitPace, EmitPaceStatus,
+    FirmwareInfo, Health, ImageState, ImperfectStatus, Input, InputEvent, KbdCaps, Key, KeyLight,
+    LedMode, LedTarget, LockEntry, LockScope, LockTarget, Locks, LogLevel, LogLine, MediaKey,
+    Motion, MouseCaps, MoveTiming, OutputTarget, OutputValue, PadAxis, PadButton, PadCaps,
+    PadEffect, PadEffectKind, PadHaptic, PadKind, PadLight, PadMotion, PadMotor, PadOutput,
+    PadOutputEvent, PadOutputValue, PadStick, PadTouch, PadTouchAxis, PadTrigger, Patch,
     PatchEntry, PatchSection, PatchSet, PendingMotion, PortInfo, Rate, RebootTarget, RenderMode,
-    RenderStatus, RewriteAction, RewriteClass, RewriteEntry, RewriteRule, RewriteTable, Setup,
-    SpreadStatus, Stats, TrafficClass, TransferOutcome, Transform, TransformOp, Transforms, Usage,
-    Version,
+    RenderStatus, RewriteAction, RewriteClass, RewriteEntry, RewriteRule, RewriteTable, Rgb, Setup,
+    SpreadStatus, Stats, Touch, TrafficClass, TransferOutcome, Transform, TransformOp, Transforms,
+    TriggerEffect, Usage, Version,
 };
+#[cfg(feature = "mock")]
+use medius::{PadAxisEvent, PadMotionEvent, PadTouchEvent};
 
 use crate::ctypes::*;
 
@@ -49,6 +54,7 @@ fn kind_to_c(k: DeviceKind) -> u8 {
         DeviceKind::Unknown => MediusDeviceKind::Unknown,
         DeviceKind::Keyboard => MediusDeviceKind::Keyboard,
         DeviceKind::Mouse => MediusDeviceKind::Mouse,
+        DeviceKind::Pad => MediusDeviceKind::Pad,
     };
     k as u8
 }
@@ -59,6 +65,7 @@ pub(crate) fn device_kind_from_c(v: u8) -> Option<DeviceKind> {
         0 => DeviceKind::Unknown,
         1 => DeviceKind::Keyboard,
         2 => DeviceKind::Mouse,
+        3 => DeviceKind::Pad,
         _ => return None,
     })
 }
@@ -193,6 +200,66 @@ pub(crate) fn motion_from_c(v: MediusMotion) -> Option<Motion> {
         0 => Motion::Cursor { dx: v.dx, dy: v.dy },
         1 => Motion::Wheel(v.wheel),
         2 => Motion::Pan(v.pan),
+        3 => Motion::Stick {
+            stick: pad_stick_from_c(v.id)?,
+            x: v.x,
+            y: v.y,
+        },
+        4 => Motion::Trigger {
+            trigger: pad_trigger_from_c(v.id.into())?,
+            value: v.x,
+        },
+        5 => Motion::Gyro {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        },
+        6 => Motion::Accel {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        },
+        7 => Motion::Finger {
+            finger: PadTouch::from_u16(v.id.into())?,
+            x: v.x.try_into().ok()?,
+            y: v.y.try_into().ok()?,
+        },
+        _ => return None,
+    })
+}
+
+pub(crate) fn pad_stick_from_c(v: u8) -> Option<PadStick> {
+    PadStick::ALL.get(usize::from(v)).copied()
+}
+
+pub(crate) fn pad_trigger_from_c(v: u16) -> Option<PadTrigger> {
+    PadTrigger::ALL.get(usize::from(v)).copied()
+}
+
+// `MediusOutputTarget` to [`OutputTarget`]; `None` for a `kind` or id no constant names.
+pub(crate) fn output_target_from_c(v: MediusOutputTarget) -> Option<OutputTarget> {
+    Some(match v.kind {
+        0 => PadMotor::from_u16(v.id)?.into(),
+        1 => pad_trigger_from_c(v.id)?.into(),
+        2 => PadLight::from_u16(v.id)?.into(),
+        3 => KeyLight::from_u16(v.id)?.into(),
+        _ => return None,
+    })
+}
+
+// `MediusOutputValue` to [`OutputValue`]; `None` for a `kind` no constant names.
+pub(crate) fn output_value_from_c(v: MediusOutputValue) -> Option<OutputValue> {
+    Some(match v.kind {
+        0 => OutputValue::Level(v.level),
+        1 => OutputValue::On(nz(v.on)),
+        2 => OutputValue::Colour(Rgb(v.r, v.g, v.b)),
+        3 => OutputValue::Effect(TriggerEffect {
+            kind: PadEffectKind::from_u8(v.effect.kind),
+            start: v.effect.start,
+            end: v.effect.end,
+            strength: v.effect.strength,
+            hz: v.effect.hz,
+        }),
         _ => return None,
     })
 }
@@ -219,6 +286,11 @@ pub(crate) fn blanket_from_c(v: u8) -> Option<Blanket> {
         2 => Blanket::Buttons,
         3 => Blanket::Keys,
         4 => Blanket::Media,
+        5 => Blanket::PadButtons,
+        6 => Blanket::PadAxes,
+        7 => Blanket::PadMotion,
+        8 => Blanket::PadTouch,
+        9 => Blanket::PadMotors,
         _ => return None,
     })
 }
@@ -235,8 +307,8 @@ impl From<MediusLogLevel> for LogLevel {
     }
 }
 
-// `MediusLockTarget` to [`LockTarget`]; `None` for a `kind` no constant names or a `Usage` target
-// whose id does not fit its class.
+// `MediusLockTarget` to [`LockTarget`]; `None` for a `kind` no constant names, a `Usage` target
+// whose id does not fit its class, or a pad control's id no constant names.
 pub(crate) fn lock_target_to_medius(v: MediusLockTarget) -> Option<LockTarget> {
     Some(match v.kind {
         0 => LockTarget::Axis(Axis::X),
@@ -244,16 +316,26 @@ pub(crate) fn lock_target_to_medius(v: MediusLockTarget) -> Option<LockTarget> {
         2 => LockTarget::Axis(Axis::Wheel),
         3 => LockTarget::Axis(Axis::Pan),
         4 => LockTarget::Usage(input_to_medius(v.usage)?),
+        5 => LockTarget::PadAxis(PadAxis::from_u16(v.id)?),
+        6 => LockTarget::PadMotion(PadMotion::from_u16(v.id)?),
+        7 => LockTarget::PadMotor(PadMotor::from_u16(v.id)?),
+        8 => LockTarget::PadHaptic(PadHaptic::from_u16(v.id)?),
+        9 => LockTarget::PadTouchAxis(PadTouchAxis::from_u16(v.id)?),
+        10 => LockTarget::PadLight(PadLight::from_u16(v.id)?),
         _ => return None,
     })
 }
 
-// `MediusUsage` to a [`Usage`]; `None` for an unnamed `kind`, or a button/key id above 255.
+// `MediusUsage` to a [`Usage`]; `None` for an unnamed `kind`, a button/key id above 255, a pad button or
+// finger no constant names, or a keyboard light outside the LED usages.
 pub(crate) fn input_to_medius(v: MediusUsage) -> Option<Usage> {
     Some(match Class::from_u8(v.kind)? {
         Class::Button => Usage::from(Button::from_id(u8::try_from(v.id).ok()?)),
         Class::Key => Usage::from(Key::new(u8::try_from(v.id).ok()?)),
         Class::Media => Usage::from(MediaKey::new(v.id)),
+        Class::PadButton => Usage::from(PadButton::from_u16(v.id)?),
+        Class::PadTouch => Usage::from(PadTouch::from_u16(v.id)?),
+        Class::KeyLight => Usage::from(KeyLight::from_u16(v.id)?),
     })
 }
 
@@ -267,10 +349,13 @@ pub(crate) fn usage_to_c(u: Usage) -> MediusUsage {
 fn lock_target_to_c(t: LockTarget) -> MediusLockTarget {
     match t {
         LockTarget::Axis(a) => axis_target(axis_lock_kind(a)),
-        LockTarget::Usage(u) => MediusLockTarget {
-            kind: MediusLockTargetKind::Usage as u8,
-            usage: usage_to_c(u),
-        },
+        LockTarget::Usage(u) => usage_target(usage_to_c(u)),
+        LockTarget::PadAxis(a) => pad_target(MediusLockTargetKind::PadAxis, a.as_u16()),
+        LockTarget::PadMotion(m) => pad_target(MediusLockTargetKind::PadMotion, m.as_u16()),
+        LockTarget::PadMotor(m) => pad_target(MediusLockTargetKind::PadMotor, m.as_u16()),
+        LockTarget::PadHaptic(h) => pad_target(MediusLockTargetKind::PadHaptic, h.as_u16()),
+        LockTarget::PadTouchAxis(a) => pad_target(MediusLockTargetKind::PadTouchAxis, a.as_u16()),
+        LockTarget::PadLight(l) => pad_target(MediusLockTargetKind::PadLight, l.as_u16()),
     }
 }
 
@@ -293,9 +378,22 @@ pub(crate) fn blank_usage() -> MediusUsage {
 }
 
 fn axis_target(kind: MediusLockTargetKind) -> MediusLockTarget {
+    pad_target(kind, 0)
+}
+
+pub(crate) fn usage_target(usage: MediusUsage) -> MediusLockTarget {
+    MediusLockTarget {
+        kind: MediusLockTargetKind::Usage as u8,
+        usage,
+        id: 0,
+    }
+}
+
+pub(crate) fn pad_target(kind: MediusLockTargetKind, id: u16) -> MediusLockTarget {
     MediusLockTarget {
         kind: kind as u8,
         usage: blank_usage(),
+        id,
     }
 }
 
@@ -369,6 +467,7 @@ impl From<Health> for MediusHealth {
             rewrite_on: b(h.rewrite_on),
             patch_on: b(h.patch_on),
             transform_on: b(h.transform_on),
+            pad_attached: b(h.pad_attached),
         }
     }
 }
@@ -395,6 +494,20 @@ impl From<KbdCaps> for MediusKbdCaps {
             has_consumer: b(c.has_consumer),
             has_system: b(c.has_system),
             has_report_id: b(c.has_report_id),
+            lights: c.lights,
+        }
+    }
+}
+
+impl From<PadCaps> for MediusPadCaps {
+    fn from(c: PadCaps) -> Self {
+        MediusPadCaps {
+            kind: c.kind.as_u8(),
+            buttons: c.buttons,
+            axes: c.axes,
+            motion: c.motion,
+            touch: c.touch,
+            outputs: c.outputs,
         }
     }
 }
@@ -406,6 +519,7 @@ impl From<Caps> for MediusCaps {
             keyboard: c.keyboard.into(),
             mouse_change_driven: b(c.mouse_change_driven),
             kbd_change_driven: b(c.kbd_change_driven),
+            pad: c.pad.into(),
         }
     }
 }
@@ -454,6 +568,8 @@ impl From<Stats> for MediusStats {
             relay_drops: s.relay_drops,
             session: s.session,
             host_restarts: s.host_restarts,
+            audio_in_drops: s.audio_in_drops,
+            audio_out_drops: s.audio_out_drops,
         }
     }
 }
@@ -476,14 +592,11 @@ impl From<Locks> for MediusLocks {
             }
             let (target, is_blanket) = match e.scope {
                 LockScope::Blanket(class) => {
-                    let target = MediusLockTarget {
-                        kind: MediusLockTargetKind::Usage as u8,
-                        usage: MediusUsage {
-                            kind: class.as_u8(),
-                            id: 0,
-                        },
+                    let usage = MediusUsage {
+                        kind: class.as_u8(),
+                        id: 0,
                     };
-                    (target, true)
+                    (usage_target(usage), true)
                 }
                 LockScope::Target(t) => (lock_target_to_c(t), false),
             };
@@ -523,24 +636,231 @@ pub(crate) fn catch_filter_from_c(f: MediusCatchFilter) -> Option<CatchFilter> {
     CatchFilter::from_wire(f.class, f.id, f.direction, f.capture)
 }
 
-// A decoded [`InputEvent`] to the C struct, unused arms zeroed so `dx` on a press reads 0.
-pub(crate) fn input_event_to_c(e: InputEvent) -> MediusInputEvent {
-    let blank = blank_usage();
-    let (kind, usage, dx, dy, dz, pan) = match e.input {
-        Input::Press(u) => (MediusInputKind::Press, usage_to_c(u), 0, 0, 0, 0),
-        Input::Release(u) => (MediusInputKind::Release, usage_to_c(u), 0, 0, 0, 0),
-        Input::Motion { dx, dy, dz, pan } => (MediusInputKind::Motion, blank, dx, dy, dz, pan),
+fn pad_axes(sticks: [i16; 4], triggers: [u16; 2]) -> MediusPadAxisEvent {
+    MediusPadAxisEvent {
+        left_x: sticks[0],
+        left_y: sticks[1],
+        right_x: sticks[2],
+        right_y: sticks[3],
+        left_trigger: triggers[0],
+        right_trigger: triggers[1],
+    }
+}
+
+fn pad_motion(gyro: [i32; 3], accel: [i32; 3]) -> MediusPadMotionEvent {
+    MediusPadMotionEvent {
+        gyro_x: gyro[0],
+        gyro_y: gyro[1],
+        gyro_z: gyro[2],
+        accel_x: accel[0],
+        accel_y: accel[1],
+        accel_z: accel[2],
+    }
+}
+
+fn pad_touch(finger: PadTouch, down: bool, at: Touch) -> MediusPadTouchEvent {
+    MediusPadTouchEvent {
+        finger: finger.as_u16() as u8,
+        down: b(down),
+        x: at.x,
+        y: at.y,
+    }
+}
+
+fn pad_output(e: PadOutputEvent) -> MediusPadOutputEvent {
+    let mut out = MediusPadOutputEvent {
+        output: e.output().as_u16() as u8,
+        level: 0,
+        duration_ms: 0,
+        r: 0,
+        g: 0,
+        b: 0,
+        effect: MediusPadEffect {
+            kind: MediusPadEffectKind::Off as u8,
+            start: 0,
+            end: 0,
+            strength: 0,
+            hz: 0,
+            raw: [0; MEDIUS_PAD_EFFECT_BYTES],
+        },
     };
-    MediusInputEvent {
-        kind,
+    match e.value {
+        PadOutputValue::Motor {
+            level, duration, ..
+        } => {
+            out.level = level;
+            // The box counts to 65534 ms, one short of the sentinel.
+            out.duration_ms = duration.map_or(MEDIUS_PAD_DURATION_NONE, |d| d.as_millis() as u16);
+        }
+        PadOutputValue::Haptic { peak, .. } => out.level = peak,
+        PadOutputValue::Effect { effect, .. } => {
+            let PadEffect {
+                kind,
+                start,
+                end,
+                strength,
+                hz,
+                raw,
+            } = effect;
+            out.effect = MediusPadEffect {
+                kind: kind.as_u8(),
+                start,
+                end,
+                strength,
+                hz,
+                raw,
+            };
+        }
+        PadOutputValue::Colour(Rgb(r, g, b)) => (out.r, out.g, out.b) = (r, g, b),
+        PadOutputValue::Player(level)
+        | PadOutputValue::Mute(level)
+        | PadOutputValue::Guide(level) => out.level = level.into(),
+    }
+    out
+}
+
+#[cfg(feature = "mock")]
+pub(crate) fn pad_axes_from_c(ts_us: u32, e: MediusPadAxisEvent) -> PadAxisEvent {
+    PadAxisEvent {
+        ts_us,
+        clock: ClockDomain::HostChip,
+        left_x: e.left_x,
+        left_y: e.left_y,
+        right_x: e.right_x,
+        right_y: e.right_y,
+        left_trigger: e.left_trigger,
+        right_trigger: e.right_trigger,
+    }
+}
+
+#[cfg(feature = "mock")]
+pub(crate) fn pad_motion_from_c(ts_us: u32, e: MediusPadMotionEvent) -> PadMotionEvent {
+    PadMotionEvent {
+        ts_us,
+        clock: ClockDomain::HostChip,
+        gyro_x: e.gyro_x,
+        gyro_y: e.gyro_y,
+        gyro_z: e.gyro_z,
+        accel_x: e.accel_x,
+        accel_y: e.accel_y,
+        accel_z: e.accel_z,
+    }
+}
+
+/// The C struct back to a [`PadTouchEvent`]; `None` for a `finger` no constant names.
+#[cfg(feature = "mock")]
+pub(crate) fn pad_touch_from_c(ts_us: u32, e: MediusPadTouchEvent) -> Option<PadTouchEvent> {
+    Some(PadTouchEvent {
+        ts_us,
+        clock: ClockDomain::HostChip,
+        finger: PadTouch::from_u16(e.finger.into())?,
+        down: nz(e.down),
+        at: Touch::at(e.x, e.y),
+    })
+}
+
+/// The C struct back to a [`PadOutputEvent`]; `None` for an `output` no constant names.
+#[cfg(feature = "mock")]
+pub(crate) fn pad_output_from_c(ts_us: u32, e: MediusPadOutputEvent) -> Option<PadOutputEvent> {
+    let motor = |motor| PadOutputValue::Motor {
+        motor,
+        level: e.level,
+        duration: (e.duration_ms != MEDIUS_PAD_DURATION_NONE)
+            .then(|| Duration::from_millis(e.duration_ms.into())),
+    };
+    let haptic = |haptic| PadOutputValue::Haptic {
+        haptic,
+        peak: e.level,
+    };
+    let effect = |trigger| PadOutputValue::Effect {
+        trigger,
+        effect: PadEffect {
+            kind: PadEffectKind::from_u8(e.effect.kind),
+            start: e.effect.start,
+            end: e.effect.end,
+            strength: e.effect.strength,
+            hz: e.effect.hz,
+            raw: e.effect.raw,
+        },
+    };
+    let light = |value: fn(u8) -> PadOutputValue| u8::try_from(e.level).ok().map(value);
+    let value = match PadOutput::from_u16(e.output.into())? {
+        PadOutput::MotorLow => motor(PadMotor::Low),
+        PadOutput::MotorHigh => motor(PadMotor::High),
+        PadOutput::MotorLeftTrigger => motor(PadMotor::LeftTrigger),
+        PadOutput::MotorRightTrigger => motor(PadMotor::RightTrigger),
+        PadOutput::HapticLeft => haptic(PadHaptic::Left),
+        PadOutput::HapticRight => haptic(PadHaptic::Right),
+        PadOutput::EffectLeft => effect(PadTrigger::Left),
+        PadOutput::EffectRight => effect(PadTrigger::Right),
+        PadOutput::LightColour => PadOutputValue::Colour(Rgb(e.r, e.g, e.b)),
+        PadOutput::LightPlayer => light(PadOutputValue::Player)?,
+        PadOutput::LightMute => light(PadOutputValue::Mute)?,
+        PadOutput::LightGuide => light(PadOutputValue::Guide)?,
+    };
+    Some(PadOutputEvent {
+        ts_us,
+        clock: ClockDomain::DeviceChip,
+        value,
+    })
+}
+
+// A decoded [`InputEvent`] to the C struct, unused fields zeroed so `dx` on a press reads 0.
+pub(crate) fn input_event_to_c(e: InputEvent) -> MediusInputEvent {
+    let mut out = MediusInputEvent {
+        kind: MediusInputKind::Press,
         ts_us: e.ts_us,
         clock: clock_domain_to_c(e.clock),
-        usage,
-        dx,
-        dy,
-        dz,
-        pan,
+        usage: blank_usage(),
+        dx: 0,
+        dy: 0,
+        dz: 0,
+        pan: 0,
+        pad_axes: pad_axes([0; 4], [0; 2]),
+        pad_motion: pad_motion([0; 3], [0; 3]),
+        pad_touch: pad_touch(PadTouch::First, false, Touch::default()),
+    };
+    match e.input {
+        Input::Press(u) => out.usage = usage_to_c(u),
+        Input::Release(u) => {
+            out.kind = MediusInputKind::Release;
+            out.usage = usage_to_c(u);
+        }
+        Input::Motion { dx, dy, dz, pan } => {
+            out.kind = MediusInputKind::Motion;
+            (out.dx, out.dy, out.dz, out.pan) = (dx, dy, dz, pan);
+        }
+        Input::PadAxes {
+            left_x,
+            left_y,
+            right_x,
+            right_y,
+            left_trigger,
+            right_trigger,
+        } => {
+            out.kind = MediusInputKind::PadAxes;
+            out.pad_axes = pad_axes(
+                [left_x, left_y, right_x, right_y],
+                [left_trigger, right_trigger],
+            );
+        }
+        Input::PadMotion {
+            gyro_x,
+            gyro_y,
+            gyro_z,
+            accel_x,
+            accel_y,
+            accel_z,
+        } => {
+            out.kind = MediusInputKind::PadMotion;
+            out.pad_motion = pad_motion([gyro_x, gyro_y, gyro_z], [accel_x, accel_y, accel_z]);
+        }
+        Input::PadTouch { finger, down, at } => {
+            out.kind = MediusInputKind::PadTouch;
+            out.pad_touch = pad_touch(finger, down, at);
+        }
     }
+    out
 }
 
 fn clock_estimate_to_c(c: ClockEstimate) -> MediusClockEstimate {
@@ -789,12 +1109,14 @@ impl From<PatchSet> for MediusPatchSet {
 }
 
 // A `MediusTransform` to a [`Transform`]; `None` for an op, source or dest byte no constant names.
-// Transforms address fields as locks do, so both cross as a `MediusLockTarget`.
+// Transforms address controls as locks do, so both cross as a `MediusLockTarget`.
 pub(crate) fn transform_from_c(c: &MediusTransform) -> Option<Transform> {
     Some(Transform {
         op: TransformOp::from_u8(c.op)?,
         source: lock_target_to_medius(c.source)?,
         dest: lock_target_to_medius(c.dest)?,
+        level: c.level,
+        amount: c.amount,
     })
 }
 
@@ -803,6 +1125,8 @@ fn transform_to_c(t: &Transform) -> MediusTransform {
         op: t.op.as_u8(),
         source: lock_target_to_c(t.source),
         dest: lock_target_to_c(t.dest),
+        level: t.level,
+        amount: t.amount,
     }
 }
 
@@ -812,6 +1136,8 @@ impl From<Transforms> for MediusTransforms {
             op: 0,
             source: axis_target(MediusLockTargetKind::X),
             dest: axis_target(MediusLockTargetKind::X),
+            level: 0,
+            amount: 0,
         };
         let mut entries = [blank; MEDIUS_MAX_TRANSFORM_ENTRIES];
         let n = t.entries.len().min(MEDIUS_MAX_TRANSFORM_ENTRIES);
@@ -923,7 +1249,7 @@ fn write_clip_packet_trigger(c: &mut MediusClipPacketTrigger, e: &ClipPacketTrig
 }
 
 // Write `s` to `*out`, which must be valid for one `MediusClipSettings` write: autolock as a
-// `CLIP_LOCK_*` bitmask, each trigger kind into its fixed array. A slot past its count reads zero.
+// `CLIP_LOCK_*` bitmask, packet triggers into their fixed array. A slot past `packet_n` reads zero.
 pub(crate) unsafe fn clip_settings_to_c(s: &medius::ClipSettings, out: *mut MediusClipSettings) {
     unsafe { std::ptr::write_bytes(out, 0, 1) };
     let c = unsafe { &mut *out };
@@ -932,13 +1258,6 @@ pub(crate) unsafe fn clip_settings_to_c(s: &medius::ClipSettings, out: *mut Medi
     c.retain = b(s.retain);
     c.finalized = b(s.finalized);
     c.ride = b(s.ride);
-    c.n = s.triggers.len().min(MEDIUS_CLIP_TRIG_MAX) as u8;
-    for (slot, t) in c.triggers.iter_mut().zip(&s.triggers) {
-        write_usage(&mut slot.on, t.on);
-        slot.edge = edge_to_c(t.edge);
-        slot.action = clip_action_to_c(t.action);
-        slot.consume = b(t.consume);
-    }
     c.packet_n = s.packet_triggers.len().min(MEDIUS_CLIP_PKT_TRIG_MAX) as u8;
     for (slot, e) in c.packet_triggers.iter_mut().zip(&s.packet_triggers) {
         write_clip_packet_trigger(slot, e);
@@ -966,7 +1285,7 @@ pub(crate) fn clip_action_to_c(a: medius::ClipAction) -> u8 {
     a as u8
 }
 
-/// A blanket group's `CLIP_LOCK_*` scope bit.
+/// A blanket group's `CLIP_LOCK_*` scope bit; 0 for the group a clip can't auto-lock.
 fn blanket_bit(b: Blanket) -> u8 {
     match b {
         Blanket::Aim => 0x01,
@@ -974,24 +1293,119 @@ fn blanket_bit(b: Blanket) -> u8 {
         Blanket::Buttons => 0x04,
         Blanket::Keys => 0x08,
         Blanket::Media => 0x10,
+        Blanket::PadButtons => 0x20,
+        Blanket::PadAxes => 0x40,
+        Blanket::PadMotion | Blanket::PadTouch => 0x80,
+        Blanket::PadMotors => 0,
     }
+}
+
+fn bus_event_kind_from_c(v: u16) -> Option<BusEventKind> {
+    Some(match v {
+        0 => BusEventKind::Reset,
+        1 => BusEventKind::Suspend,
+        2 => BusEventKind::Resume,
+        3 => BusEventKind::Configured,
+        4 => BusEventKind::Deconfigured,
+        5 => BusEventKind::SetInterface,
+        6 => BusEventKind::DeviceAttached,
+        7 => BusEventKind::DeviceDetached,
+        8 => BusEventKind::CloneUp,
+        9 => BusEventKind::CloneDown,
+        _ => return None,
+    })
+}
+
+// `MediusClipSource` to a [`ClipSource`]; `None` for a `kind`, usage or id no constant names. A usage id of
+// `MEDIUS_CATCH_ID_ANY` is any usage of its class.
+pub(crate) fn clip_source_from_c(v: MediusClipSource) -> Option<ClipSource> {
+    Some(match v.kind {
+        0 if v.usage.id == MEDIUS_CATCH_ID_ANY => {
+            Usage::new(Class::from_u8(v.usage.kind)?, v.usage.id).into()
+        }
+        0 => input_to_medius(v.usage)?.into(),
+        1 => Axis::from_u16(v.id)?.into(),
+        2 => PadAxis::from_u16(v.id)?.into(),
+        3 => PadMotion::from_u16(v.id)?.into(),
+        4 => PadTouchAxis::from_u16(v.id)?.into(),
+        5 => PadOutput::from_u16(v.id)?.into(),
+        6 => bus_event_kind_from_c(v.id)?.into(),
+        _ => return None,
+    })
+}
+
+fn clip_source_to_c(s: ClipSource) -> MediusClipSource {
+    let kind = match s {
+        ClipSource::Usage(u) => return usage_source(usage_to_c(u)),
+        ClipSource::Axis(_) => MediusClipSourceKind::Axis,
+        ClipSource::PadAxis(_) => MediusClipSourceKind::PadAxis,
+        ClipSource::PadMotion(_) => MediusClipSourceKind::PadMotion,
+        ClipSource::PadTouchAxis(_) => MediusClipSourceKind::PadTouchAxis,
+        ClipSource::PadOutput(_) => MediusClipSourceKind::PadOutput,
+        ClipSource::Bus(_) => MediusClipSourceKind::Bus,
+    };
+    control_source(kind, s.class_id().1)
+}
+
+pub(crate) fn usage_source(usage: MediusUsage) -> MediusClipSource {
+    MediusClipSource {
+        kind: MediusClipSourceKind::Usage as u8,
+        usage,
+        id: 0,
+    }
+}
+
+pub(crate) fn control_source(kind: MediusClipSourceKind, id: u16) -> MediusClipSource {
+    MediusClipSource {
+        kind: kind as u8,
+        usage: blank_usage(),
+        id,
+    }
+}
+
+// `MediusClipTrigger` to a [`ClipTrigger`]; `None` for a source, edge or action no constant names.
+pub(crate) fn clip_trigger_from_c(c: &MediusClipTrigger) -> Option<ClipTrigger> {
+    Some(ClipTrigger {
+        on: clip_source_from_c(c.on)?,
+        edge: edge_from_c(c.edge)?,
+        action: clip_action_from_c(c.action)?,
+        level: c.level,
+        consume: nz(c.consume),
+        once_per_run: nz(c.once_per_run),
+    })
+}
+
+// Write `triggers` to `*out`, which must be valid for a write of one `MediusClipTriggers`.
+pub(crate) unsafe fn clip_triggers_to_c(triggers: &[ClipTrigger], out: *mut MediusClipTriggers) {
+    unsafe { std::ptr::write_bytes(out, 0, 1) };
+    let out = unsafe { &mut *out };
+    for (slot, t) in out.entries.iter_mut().zip(triggers) {
+        let on = clip_source_to_c(t.on);
+        slot.on.kind = on.kind;
+        slot.on.usage.kind = on.usage.kind;
+        slot.on.usage.id = on.usage.id;
+        slot.on.id = on.id;
+        slot.level = t.level;
+        slot.edge = edge_to_c(t.edge);
+        slot.action = clip_action_to_c(t.action);
+        slot.consume = b(t.consume);
+        slot.once_per_run = b(t.once_per_run);
+        out.n += 1;
+    }
+}
+
+// The inverse; an entry [`clip_trigger_from_c`] doesn't take is dropped.
+#[cfg(feature = "mock")]
+pub(crate) fn clip_triggers_from_c(c: &MediusClipTriggers) -> Vec<ClipTrigger> {
+    c.entries[..usize::from(c.n).min(MEDIUS_CLIP_TRIG_MAX)]
+        .iter()
+        .filter_map(clip_trigger_from_c)
+        .collect()
 }
 
 // Clip settings from the C struct, the inverse of [`clip_settings_to_c`].
 #[cfg(feature = "mock")]
 pub(crate) fn clip_settings_from_c(c: &MediusClipSettings) -> medius::ClipSettings {
-    let n = (c.n as usize).min(MEDIUS_CLIP_TRIG_MAX);
-    let triggers = c.triggers[..n]
-        .iter()
-        .filter_map(|t| {
-            Some(medius::ClipTrigger {
-                on: input_to_medius(t.on)?,
-                edge: edge_from_c(t.edge)?,
-                action: clip_action_from_c(t.action)?,
-                consume: t.consume != 0,
-            })
-        })
-        .collect();
     let packet_n = (c.packet_n as usize).min(MEDIUS_CLIP_PKT_TRIG_MAX);
     let packet_triggers = c.packet_triggers[..packet_n]
         .iter()
@@ -1002,23 +1416,17 @@ pub(crate) fn clip_settings_from_c(c: &MediusClipSettings) -> medius::ClipSettin
             })
         })
         .collect();
-    let autolock = [
-        Blanket::Aim,
-        Blanket::Wheel,
-        Blanket::Buttons,
-        Blanket::Keys,
-        Blanket::Media,
-    ]
-    .into_iter()
-    .filter(|&b| c.autolock_bits & blanket_bit(b) != 0)
-    .collect();
+    let autolock = Blanket::ALL
+        .iter()
+        .copied()
+        .filter(|&b| c.autolock_bits & blanket_bit(b) != 0)
+        .collect();
     medius::ClipSettings {
         autolock,
         loop_: c.loop_ != 0,
         retain: c.retain != 0,
         finalized: c.finalized != 0,
         ride: c.ride != 0,
-        triggers,
         packet_triggers,
     }
 }
@@ -1165,6 +1573,44 @@ impl From<CatchEvent> for MediusCatchEvent {
                     },
                 }
             }
+            CatchEvent::PadAxes(p) => MediusCatchEvent {
+                kind: MediusCatchEventKind::PadAxes,
+                ts_us: p.ts_us,
+                clock: clock_domain_to_c(p.clock),
+                data: MediusCatchEventData {
+                    pad_axes: pad_axes(
+                        [p.left_x, p.left_y, p.right_x, p.right_y],
+                        [p.left_trigger, p.right_trigger],
+                    ),
+                },
+            },
+            CatchEvent::PadMotion(p) => MediusCatchEvent {
+                kind: MediusCatchEventKind::PadMotion,
+                ts_us: p.ts_us,
+                clock: clock_domain_to_c(p.clock),
+                data: MediusCatchEventData {
+                    pad_motion: pad_motion(
+                        [p.gyro_x, p.gyro_y, p.gyro_z],
+                        [p.accel_x, p.accel_y, p.accel_z],
+                    ),
+                },
+            },
+            CatchEvent::PadTouch(p) => MediusCatchEvent {
+                kind: MediusCatchEventKind::PadTouch,
+                ts_us: p.ts_us,
+                clock: clock_domain_to_c(p.clock),
+                data: MediusCatchEventData {
+                    pad_touch: pad_touch(p.finger, p.down, p.at),
+                },
+            },
+            CatchEvent::PadOutput(p) => MediusCatchEvent {
+                kind: MediusCatchEventKind::PadOutput,
+                ts_us: p.ts_us,
+                clock: clock_domain_to_c(p.clock),
+                data: MediusCatchEventData {
+                    pad_output: pad_output(p),
+                },
+            },
         }
     }
 }
@@ -1212,6 +1658,7 @@ impl From<MediusHealth> for Health {
             rewrite_on: nz(h.rewrite_on),
             patch_on: nz(h.patch_on),
             transform_on: nz(h.transform_on),
+            pad_attached: nz(h.pad_attached),
         }
     }
 }
@@ -1238,6 +1685,20 @@ impl From<MediusKbdCaps> for KbdCaps {
             has_consumer: nz(c.has_consumer),
             has_system: nz(c.has_system),
             has_report_id: nz(c.has_report_id),
+            lights: c.lights,
+        }
+    }
+}
+
+impl From<MediusPadCaps> for PadCaps {
+    fn from(c: MediusPadCaps) -> Self {
+        PadCaps {
+            kind: PadKind::from_u8(c.kind).unwrap_or(PadKind::Generic),
+            buttons: c.buttons,
+            axes: c.axes,
+            motion: c.motion,
+            touch: c.touch,
+            outputs: c.outputs,
         }
     }
 }
@@ -1249,6 +1710,7 @@ impl From<MediusCaps> for Caps {
             keyboard: c.keyboard.into(),
             mouse_change_driven: nz(c.mouse_change_driven),
             kbd_change_driven: nz(c.kbd_change_driven),
+            pad: c.pad.into(),
         }
     }
 }
@@ -1295,12 +1757,14 @@ impl From<MediusStats> for Stats {
             relay_drops: s.relay_drops,
             session: s.session,
             host_restarts: s.host_restarts,
+            audio_in_drops: s.audio_in_drops,
+            audio_out_drops: s.audio_out_drops,
         }
     }
 }
 
-impl From<MediusLocks> for Locks {
-    fn from(l: MediusLocks) -> Self {
+impl From<&MediusLocks> for Locks {
+    fn from(l: &MediusLocks) -> Self {
         let n = (l.n as usize).min(MEDIUS_MAX_LOCKS);
         let entries = l.entries[..n]
             .iter()
@@ -1393,6 +1857,8 @@ impl From<medius::FrameType> for MediusFrameType {
             F::Rewrite => MediusFrameType::Rewrite,
             F::Patch => MediusFrameType::Patch,
             F::Transform => MediusFrameType::Transform,
+            F::Output => MediusFrameType::Output,
+            F::PadEvent => MediusFrameType::PadEvent,
         }
     }
 }

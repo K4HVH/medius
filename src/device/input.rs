@@ -1,35 +1,26 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
 use crate::error::{Error, Result};
-use crate::types::{
-    CatchClass, CatchEvent, CatchFilter, Class, Direction, Input, InputEvent, Usage,
-};
+use crate::types::{CatchEvent, CatchFilter, Class, Direction, Input, InputEvent, Usage};
 
 use super::Device;
 use super::catch::EventStream;
 use super::closer::StreamCloser;
 
-fn class_index(class: Class) -> usize {
-    match class {
-        Class::Button => 0,
-        Class::Key => 1,
-        Class::Media => 2,
-    }
-}
-
-/// Live stream of decoded [`InputEvent`]s: press and release edges, and motion.
+/// Live stream of decoded [`InputEvent`]s: press and release edges, motion, and a game pad's values.
 ///
-/// An [`EventStream`] subscription with held-usage snapshots decoded into edges. It can be shared
-/// between threads. Receives run one at a time, since one report can decode to several events that
+/// An [`EventStream`] subscription with held-usage snapshots decoded into edges. What is held when the
+/// stream starts gives no press: a receive adds it to [`Self::held`], and its release is an event. A usage
+/// that went down or came up while the link was dropped is one event once it's back. The stream can be
+/// shared between threads. Receives run one at a time, since one report can decode to several events that
 /// must come out in order. [`Self::held`], [`Self::dropped`] and [`Self::is_connected`] never wait
 /// for a receive.
 #[derive(Debug)]
 pub struct InputStream {
     events: EventStream,
-    filters: Vec<CatchFilter>,
     // Held through a whole receive, so two receivers cannot decode reports out of order.
     turn: Mutex<()>,
     // Held only while decoding or reading, so the accessors never wait behind a blocked receive.
@@ -38,74 +29,83 @@ pub struct InputStream {
 
 #[derive(Debug, Default)]
 struct Decoded {
-    held: [Vec<Usage>; 3],
+    held: HashMap<Class, Vec<Usage>>,
     pending: VecDeque<InputEvent>,
 }
 
-// Once any subscriber widens the table, a snapshot lists every held usage of the class. So routing
-// is class-only (else the release edge is lost), and each stream filters to its subscribed
-// addresses here. The class check matters: a usage whose class byte disagrees with the frame's
-// would be filed under the wrong class and never released.
-fn subscribed(filters: &[CatchFilter], class: Class, usage: Usage) -> bool {
-    usage.class == class
-        && filters
-            .iter()
-            .any(|f| f.matches(CatchClass::from(class), usage.id, Direction::Both))
-}
-
 impl Decoded {
-    fn pump(&mut self, filters: &[CatchFilter], event: CatchEvent) {
+    fn pump(&mut self, event: CatchEvent) {
+        let (ts_us, clock) = (event.ts_us(), event.clock());
+        let mut push = |input| {
+            self.pending.push_back(InputEvent {
+                ts_us,
+                clock,
+                input,
+            })
+        };
         match event {
-            CatchEvent::Motion(m) if m.axes().next().is_some() => {
-                self.pending.push_back(InputEvent {
-                    ts_us: m.ts_us,
-                    clock: m.clock,
-                    input: Input::Motion {
-                        dx: m.dx,
-                        dy: m.dy,
-                        dz: m.dz,
-                        pan: m.pan,
-                    },
-                })
-            }
+            CatchEvent::Motion(m) if m.axes().next().is_some() => push(Input::Motion {
+                dx: m.dx,
+                dy: m.dy,
+                dz: m.dz,
+                pan: m.pan,
+            }),
             CatchEvent::Motion(_) => {}
+            CatchEvent::PadAxes(p) => push(Input::PadAxes {
+                left_x: p.left_x,
+                left_y: p.left_y,
+                right_x: p.right_x,
+                right_y: p.right_y,
+                left_trigger: p.left_trigger,
+                right_trigger: p.right_trigger,
+            }),
+            CatchEvent::PadMotion(p) => push(Input::PadMotion {
+                gyro_x: p.gyro_x,
+                gyro_y: p.gyro_y,
+                gyro_z: p.gyro_z,
+                accel_x: p.accel_x,
+                accel_y: p.accel_y,
+                accel_z: p.accel_z,
+            }),
+            CatchEvent::PadTouch(p) => push(Input::PadTouch {
+                finger: p.finger,
+                down: p.down,
+                at: p.at,
+            }),
             CatchEvent::Usages(u) => {
-                let slot = class_index(u.class);
                 // Deduplicated: a snapshot listing a usage twice would fire two presses with no
-                // release between, and leave `held` a multiset.
+                // release between, and leave `held` a multiset. A usage of another class would be filed
+                // under this one and never released.
                 let mut now: Vec<Usage> = Vec::with_capacity(u.usages.len());
                 for usage in u.usages {
-                    if subscribed(filters, u.class, usage) && !now.contains(&usage) {
+                    if usage.class == u.class && !now.contains(&usage) {
                         now.push(usage);
                     }
                 }
-                let was = std::mem::take(&mut self.held[slot]);
-                let mut edge = |input| {
-                    self.pending.push_back(InputEvent {
-                        ts_us: u.ts_us,
-                        clock: u.clock,
-                        input,
-                    })
-                };
+                let was = self.held.remove(&u.class);
+                // What is held as the stream starts is no press. A state after that corrects the stream.
+                let start = was.is_none() && u.direction == Direction::Both;
+                let was = was.unwrap_or_default();
                 // Releases first: within one report a swap reads as "A came up, B went down".
                 for old in was.iter().filter(|o| !now.contains(o)) {
-                    edge(Input::Release(*old));
+                    push(Input::Release(*old));
                 }
-                for fresh in now.iter().filter(|n| !was.contains(n)) {
-                    edge(Input::Press(*fresh));
+                if !start {
+                    for fresh in now.iter().filter(|n| !was.contains(n)) {
+                        push(Input::Press(*fresh));
+                    }
                 }
-                self.held[slot] = now;
+                self.held.insert(u.class, now);
             }
-            CatchEvent::Traffic(_) => {}
+            CatchEvent::Traffic(_) | CatchEvent::PadOutput(_) => {}
         }
     }
 }
 
 impl InputStream {
-    fn new(events: EventStream, filters: Vec<CatchFilter>) -> InputStream {
+    fn new(events: EventStream) -> InputStream {
         InputStream {
             events,
-            filters,
             turn: Mutex::new(()),
             state: Mutex::new(Decoded::default()),
         }
@@ -116,11 +116,11 @@ impl InputStream {
     }
 
     fn pump(&self, event: CatchEvent) {
-        self.state.lock().pump(&self.filters, event);
+        self.state.lock().pump(event);
     }
 
-    /// Block until the next input event; `Disconnected` once the box disconnects or the stream is
-    /// closed.
+    /// Block until the next input event; `Disconnected` once a reset or a close ends the stream. A
+    /// dropped link leaves it open.
     pub fn recv(&self) -> Result<InputEvent> {
         let _turn = self.turn.lock();
         loop {
@@ -190,7 +190,7 @@ impl InputStream {
                 return Ok(e);
             }
             let event = self.events.recv_async().await?;
-            self.state.get_mut().pump(&self.filters, event);
+            self.state.get_mut().pump(event);
         }
     }
 
@@ -199,7 +199,7 @@ impl InputStream {
         self.events.dropped()
     }
 
-    /// Whether the box still delivers to this stream. Separates the two meanings of `None` from
+    /// Whether this stream is still open, a dropped link included. Separates the two meanings of `None` from
     /// [`Self::recv_timeout`] and [`Self::try_recv`]: "nothing yet" and "nothing ever again".
     pub fn is_connected(&self) -> bool {
         !self.events.closed()
@@ -208,7 +208,12 @@ impl InputStream {
 
     /// Usages of `class` held, as this stream tracked them.
     pub fn held(&self, class: Class) -> Vec<Usage> {
-        self.state.lock().held[class_index(class)].clone()
+        self.state
+            .lock()
+            .held
+            .get(&class)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// End the subscription. Every blocked receive returns at once, as does every later one; events
@@ -234,7 +239,7 @@ impl Iterator for InputStream {
 }
 
 impl Device {
-    /// Subscribe to decoded input: press and release edges, and motion.
+    /// Subscribe to decoded input: press and release edges, motion, and a game pad's values.
     ///
     /// ```no_run
     /// # use medius::{CatchFilter, Device, Input, Key};
@@ -251,10 +256,12 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Every filter must name an input class and cover both edges. A traffic class gives
-    /// [`Error::NotAnInputFilter`], [`CatchFilter::everything`] gives [`Error::WildcardNotInput`]
-    /// (use [`CatchFilter::all_input`]), and a one-edge filter gives [`Error::HalfEdgeInputFilter`]:
-    /// the missing edge tells a fresh press from a chord, so match on [`Input::Press`] instead.
+    /// Every filter must name an input class and cover both edges of a usage or both signs of an axis. A
+    /// traffic class, [`CatchClass::PadOutput`](crate::CatchClass::PadOutput) or
+    /// [`CatchClass::KeyLight`](crate::CatchClass::KeyLight) gives [`Error::NotAnInputFilter`].
+    /// [`CatchFilter::everything`] gives [`Error::WildcardNotInput`]; use [`CatchFilter::all_input`]. A filter
+    /// narrowed to one edge or sign gives [`Error::HalfEdgeInputFilter`]: match on [`Input::Press`] or the
+    /// value's sign instead.
     pub fn input_events(
         &self,
         filters: impl IntoIterator<Item = CatchFilter>,
@@ -263,13 +270,13 @@ impl Device {
         for f in &wanted {
             match f.class() {
                 None => return Err(Error::WildcardNotInput),
-                Some(c) if c.is_traffic() => return Err(Error::NotAnInputFilter { class: c }),
+                Some(c) if !c.is_input() => return Err(Error::NotAnInputFilter { class: c }),
                 Some(_) if f.direction() != Direction::Both => {
                     return Err(Error::HalfEdgeInputFilter);
                 }
                 Some(_) => {}
             }
         }
-        Ok(InputStream::new(self.catch_events(wanted.clone())?, wanted))
+        Ok(InputStream::new(self.catch_events(wanted)?))
     }
 }

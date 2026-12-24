@@ -4,12 +4,12 @@ resolver = "3"
 
 [package]
 name = "medius"
-version = "3.5.1"
+version = "3.6.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Rust library for Medius, replacement firmware for the MAKCU box"
 license = "MIT"
-keywords = ["medius", "mouse", "hid", "serial", "makcu"]
+keywords = ["medius", "mouse", "gamepad", "hid", "makcu"]
 categories = ["hardware-support", "api-bindings"]
 repository = "https://github.com/K4HVH/medius"
 homepage = "https://medius.k4tech.net"
@@ -49,6 +49,8 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 # Async tests run on futures' executor::block_on; the wrapper is runtime-agnostic.
 futures = { version = "0.3", default-features = false, features = ["executor"] }
+# Reads the sample messages in tests/vectors.
+serde_json = "1"
 
 # Only the Linux `hw_full` example uses libc (evdev EVIOCGRAB).
 [target.'cfg(target_os = "linux")'.dev-dependencies]

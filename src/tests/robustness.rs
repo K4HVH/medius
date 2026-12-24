@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::started;
 use crate::{Device, LogLevel, MockBox};
 
 fn wait_until(mut f: impl FnMut() -> bool) -> bool {
@@ -142,14 +143,9 @@ fn a_catch_table_past_the_wire_cap_still_answers() {
 
 #[test]
 fn a_clip_status_past_the_wire_caps_still_answers() {
-    // CTRL_CLIP_HELD_MAX is 40 (= CTRL_USAGE_EVENT_MAX) and CLIP_TRIG_MAX is 8.
+    // CTRL_CLIP_HELD_MAX is 40 (= CTRL_USAGE_EVENT_MAX) and CLIP_TRIG_MAX is 32.
     let triggers: Vec<ClipTrigger> = (0..256u16)
-        .map(|i| ClipTrigger {
-            on: Usage::from(MediaKey::new(0x200 + i)),
-            edge: Edge::Press,
-            action: ClipAction::Start,
-            consume: false,
-        })
+        .map(|i| ClipTrigger::new(MediaKey::new(0x200 + i), Edge::Press, ClipAction::Start))
         .collect();
     let mock = MockBox::new();
     mock.set_clip_status(ClipStatus {
@@ -158,7 +154,7 @@ fn a_clip_status_past_the_wire_caps_still_answers() {
         ..ClipStatus::default()
     });
     // CLIP_PKT_TRIG_MAX is 8 and CLIP_PKT_MATCH_POOL is 112, which seven 16-byte matches spend. With
-    // the held list and the input triggers full, that is the longest reply the box sends: 507 bytes.
+    // the held list full, that is the longest RESP(CLIP) the box sends: 458 bytes.
     let packet_triggers: Vec<ClipPacketTriggerEntry> = (0..256u16)
         .map(|i| ClipPacketTriggerEntry {
             trigger: ClipPacketTrigger::new(
@@ -184,10 +180,10 @@ fn a_clip_status_past_the_wire_caps_still_answers() {
         )
         .collect();
     mock.set_clip_settings(ClipSettings {
-        triggers,
         packet_triggers,
         ..ClipSettings::default()
     });
+    mock.set_clip_triggers(triggers);
     let device = Device::with_mock(mock.clone());
     let clip = device.clip();
     let status = clip.query_status().unwrap();
@@ -196,7 +192,6 @@ fn a_clip_status_past_the_wire_caps_still_answers() {
     assert!(status.is_held(MediaKey::new(0x100)));
     assert!(!status.is_held(MediaKey::new(0x128)));
     let config = clip.query_config().unwrap();
-    assert_eq!(config.triggers.len(), 8);
     let ids: Vec<u16> = config
         .packet_triggers
         .iter()
@@ -209,7 +204,10 @@ fn a_clip_status_past_the_wire_caps_still_answers() {
     );
     assert_eq!(config.packet_triggers[6].hits, 6);
     let reply = mock.replied_frames().pop().unwrap().payload;
-    assert_eq!(reply.len(), 507);
+    assert_eq!(reply.len(), 458);
+    assert_eq!(device.query_clip_triggers().unwrap().len(), 32);
+    let reply = mock.replied_frames().pop().unwrap().payload;
+    assert_eq!(reply.len(), 322);
 }
 
 #[test]
@@ -217,7 +215,7 @@ fn a_usage_snapshot_past_the_wire_cap_still_arrives() {
     // CTRL_USAGE_EVENT_MAX is 40.
     let mock = MockBox::new();
     let device = Device::with_mock(mock.clone());
-    let s = device.catch_events([CatchFilter::everything()]).unwrap();
+    let s = started(&device, [CatchFilter::everything()]);
     mock.push_usages(
         0,
         1_000,
@@ -242,7 +240,7 @@ fn a_traffic_packet_past_the_wire_cap_still_arrives() {
     // CTRL_TRAFFIC_DATA_MAX is 180; true_len still names the length before the cut.
     let mock = MockBox::new();
     let device = Device::with_mock(mock.clone());
-    let s = device.catch_events([CatchFilter::everything()]).unwrap();
+    let s = started(&device, [CatchFilter::everything()]);
     let bytes: Vec<u8> = (0..600u16).map(|i| i as u8).collect();
     mock.push_traffic(
         0,
@@ -288,7 +286,7 @@ fn a_key_snapshot_at_the_cap_is_untouched() {
     // The caps cut only past the bound, never what fits: 40 usages is exactly the bound.
     let mock = MockBox::new();
     let device = Device::with_mock(mock.clone());
-    let s = device.catch_events([CatchFilter::everything()]).unwrap();
+    let s = started(&device, [CatchFilter::everything()]);
     let usages: Vec<Usage> = (0..40u8).map(|i| Usage::from(Key::new(0x04 + i))).collect();
     mock.push_usages(
         0,

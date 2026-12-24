@@ -37,6 +37,7 @@ from medius import (
     CLIP_PKT_MATCH_POOL,
     CLIP_PKT_TRIG_MAX,
     CLIP_RAW_MAX,
+    CLIP_TRIG_MAX,
     ClipAction,
     ClipBuilder,
     ClipFrameCountError,
@@ -71,6 +72,7 @@ from medius import (
     InvalidArgError,
     KbdCaps,
     Key,
+    KeyLight,
     Direction,
     LockEntry,
     Locks,
@@ -130,8 +132,8 @@ def test_mock_feature_present():
 
 def test_meta_functions():
     # The ctypes structs hand-mirror the C header, so a bumped ABI leaves them stale: pin it.
-    assert medius.abi_version() == 12
-    assert medius._native.ABI_VERSION == 12
+    assert medius.abi_version() == 13
+    assert medius._native.ABI_VERSION == 13
     assert medius.version_string()
     assert medius.default_query_timeout_ms() > 0
     assert medius.default_keepalive_cadence_ms() > 0
@@ -344,7 +346,8 @@ def test_move_riding_override_frames_carry_their_flags():
 def test_caps_roundtrip():
     caps = Caps(
         mouse=MouseCaps(n_buttons=5, has_x=True, has_y=True, has_wheel=True, pan=True, has_report_id=False, n_hid=2),
-        keyboard=KbdCaps(n_keys=6, nkro=False, has_consumer=True, has_system=False, has_report_id=True),
+        keyboard=KbdCaps(n_keys=6, nkro=False, has_consumer=True, has_system=False, has_report_id=True,
+                         lights=1 << KeyLight.SCROLL_LOCK | 1 << 63),
         mouse_change_driven=False,
         kbd_change_driven=True,
     )
@@ -356,6 +359,8 @@ def test_caps_roundtrip():
     assert got.has_mouse()
     assert got.has_keyboard()
     assert got.is_composite()
+    lit = [light for light in range(1, 64) if got.keyboard.has_light(KeyLight(light))]
+    assert lit == [KeyLight.SCROLL_LOCK, 63]
 
 
 def test_rate_roundtrip_and_native_hz():
@@ -949,7 +954,7 @@ def test_counters_readable():
 
 def test_catch_delivers_motion_event():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        with d.catch_events(CatchFilter.everything()) as stream:
+        with d.catch_events(CatchFilter.watch_axes()) as stream:
             mock.push_motion(1, 7_000, MotionEvent(dx=12, dy=-34, dz=1, pan=2))
             ev = stream.recv_timeout(2000)
             assert ev is not None
@@ -974,7 +979,7 @@ def test_catch_delivers_usage_event_for_a_key():
 
 def test_catch_delivers_usage_event_for_media():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        with d.catch_events(CatchFilter.everything()) as stream:
+        with d.catch_events(CatchFilter.watch_class(Class.MEDIA)) as stream:
             mock.push_usages(1, 7_000, UsageSnapshot([Usage.media(MediaKey.VOLUME_UP)]))
             ev = stream.recv_timeout(2000)
             assert ev is not None
@@ -1144,7 +1149,7 @@ def test_catch_events_needs_at_least_one_filter():
 
 def test_try_recv_returns_none_when_empty():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        with d.catch_events(CatchFilter.everything()) as stream:
+        with d.catch_events(CatchFilter.watch_axes()) as stream:
             assert stream.try_recv() is None
             assert stream.dropped == 0
 
@@ -1174,7 +1179,7 @@ def test_clone_shares_state():
 
 def test_event_stream_clone_shares_subscription():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        with d.catch_events(CatchFilter.everything()) as stream:
+        with d.catch_events(CatchFilter.watch_axes()) as stream:
             stream2 = stream.clone()
             mock.push_motion(1, 7_000, MotionEvent(dx=9, dy=0, dz=0))
             ev = stream2.recv_timeout(2000)
@@ -1514,10 +1519,6 @@ def test_clip_status_and_config_roundtrip():
         retain=True,
         finalized=False,
         ride=True,
-        triggers=[
-            ClipTrigger(Usage.button(Button.RIGHT), Edge.BOTH, ClipAction.TOGGLE),
-            ClipTrigger(Usage.key(0x3A), Edge.RELEASE, ClipAction.STOP, consume=True),
-        ],
         packet_triggers=_packet_rows()[:3],
     )
     with MockBox() as mock:
@@ -1611,16 +1612,14 @@ def test_a_packet_trigger_goes_out_as_the_bytes_the_protocol_names():
 def test_packet_triggers_read_back_field_for_field():
     rows = _packet_rows()
     assert rows[2].hits == 0xFFFF, "one row reads back a saturated count"
-    inputs = [ClipTrigger(Usage.button(Button.RIGHT), Edge.PRESS, ClipAction.START)]
     for n in (0, 1, 8):
         with MockBox() as mock:
             # Rows 0, 2 and 6 consume, which the box holds only under the opt-in.
             mock.set_imperfect_status(_allowed())
-            mock.set_clip_settings(ClipSettings(triggers=inputs, packet_triggers=rows[:n]))
+            mock.set_clip_settings(ClipSettings(packet_triggers=rows[:n]))
             with Device.with_mock(mock) as d:
                 cfg = d.clip().query_config()
         assert cfg.packet_triggers == rows[:n]
-        assert cfg.triggers == inputs, "the input triggers keep a separate count"
 
     # The protocol's read-back example: HID_IN id 0x0102, IN, TOGGLE, consume and once per run,
     # selector 1, hits saturated.
@@ -1664,13 +1663,13 @@ def test_a_consuming_trigger_scripted_with_the_opt_in_off_is_left_out():
     consuming = ClipPacketTrigger(*_HELD, hits=7)
     watching = ClipPacketTrigger(TrafficClass.HID_IN, 3, Direction.IN, ClipAction.START, b"\x07\x20", b"\xFF\x20", False, True, 1, 5)
     inputs = [ClipTrigger(Usage.button(Button.RIGHT), Edge.PRESS, ClipAction.START, consume=True)]
-    settings = ClipSettings(triggers=inputs, packet_triggers=[consuming, watching])
+    settings = ClipSettings(packet_triggers=[consuming, watching])
     with MockBox() as mock, Device.with_mock(mock) as d:
         clip = d.clip()
         mock.set_clip_settings(settings)
-        cfg = clip.query_config()
-        assert cfg.triggers == inputs, "an input trigger that consumes is held whatever the opt-in"
-        assert cfg.packet_triggers == [watching]
+        mock.set_clip_triggers(inputs)
+        assert d.query_clip_triggers() == inputs, "a control's trigger is held whatever the opt-in"
+        assert clip.query_config().packet_triggers == [watching]
 
         # Scripted under the opt-in, both are held, and turning it off takes the consuming one away.
         mock.set_imperfect_status(_allowed())
@@ -1703,17 +1702,17 @@ def test_a_bound_packet_trigger_reads_back_as_it_was_bound():
 
 
 def test_settings_past_the_arrays_are_clamped_to_them():
-    # The C struct holds eight of each kind, as the box does.
-    inputs = [ClipTrigger(Usage.key(0x04 + i), Edge.PRESS, ClipAction.START) for i in range(CLIP_PKT_TRIG_MAX + 1)]
+    inputs = [ClipTrigger(Usage.key(0x04 + i), Edge.PRESS, ClipAction.START) for i in range(CLIP_TRIG_MAX + 1)]
     packets = [
         ClipPacketTrigger(TrafficClass.HID_IN, i, Direction.IN, ClipAction.START, bytes([i]), b"\xFF", hits=i)
         for i in range(CLIP_PKT_TRIG_MAX + 1)
     ]
     with MockBox() as mock:
-        mock.set_clip_settings(ClipSettings(triggers=inputs, packet_triggers=packets))
+        mock.set_clip_settings(ClipSettings(packet_triggers=packets))
+        mock.set_clip_triggers(inputs)
         with Device.with_mock(mock) as d:
             cfg = d.clip().query_config()
-    assert cfg.triggers == inputs[:8]
+            assert d.query_clip_triggers() == inputs[:CLIP_TRIG_MAX]
     assert cfg.packet_triggers == packets[:CLIP_PKT_TRIG_MAX]
 
 
@@ -1743,15 +1742,14 @@ def test_clear_triggers_removes_both_kinds():
     rows = _packet_rows()
     inputs = [ClipTrigger(Usage.button(Button.RIGHT), Edge.PRESS, ClipAction.START)]
     with MockBox() as mock:
-        mock.set_clip_settings(ClipSettings(triggers=inputs, packet_triggers=[rows[1]]))
+        mock.set_clip_settings(ClipSettings(packet_triggers=[rows[1]]))
+        mock.set_clip_triggers(inputs)
         with Device.with_mock(mock) as d:
             clip = d.clip()
             clip.bind_packet(rows[5])
-            held = clip.query_config()
-            assert (len(held.triggers), len(held.packet_triggers)) == (1, 2)
+            assert (len(d.query_clip_triggers()), len(clip.query_config().packet_triggers)) == (1, 2)
             clip.clear_triggers()
-            cleared = clip.query_config()
-            assert (cleared.triggers, cleared.packet_triggers) == ([], [])
+            assert (d.query_clip_triggers(), clip.query_config().packet_triggers) == ([], [])
 
 
 def test_a_packet_trigger_the_box_would_refuse_has_its_own_exception():
@@ -2209,6 +2207,10 @@ def test_the_filter_constructors_address_inputs_like_lock_does():
         CatchClass.KEY,
         CatchClass.MEDIA,
         CatchClass.AXIS,
+        CatchClass.PAD_BUTTON,
+        CatchClass.PAD_AXIS,
+        CatchClass.PAD_MOTION,
+        CatchClass.PAD_TOUCH,
     ]
     # Capture is not part of a filter's address; direction is.
     bulk = CatchFilter.traffic(TrafficClass.VENDOR_BULK, 3)
@@ -2216,7 +2218,10 @@ def test_the_filter_constructors_address_inputs_like_lock_does():
     assert not bulk.same_address(bulk.outbound())
     assert bulk != bulk.with_capture(16)
     assert CatchFilter.everything().capture == Capture.WHOLE
-    assert CatchClass.KEY.is_input() and CatchClass.VENDOR_BULK.is_traffic()
+    lib = medius._native.lib
+    for c in CatchClass:
+        assert c.is_input() == lib.medius_catch_class_is_input(c), c
+        assert c.is_traffic() == lib.medius_catch_class_is_traffic(c), c
 
 
 def test_an_unknown_control_status_does_not_raise():
@@ -2695,10 +2700,9 @@ def test_buttons_past_five_address_by_id():
     with MockBox() as mock, Device.with_mock(mock) as d:
         d.press(Usage.button(7))
         d.lock(LockTarget.button(9), Direction.PRESS)
-        frame = mock.recorded_frame(0)
+        sent = _clip_frames(d, mock, FrameType.INJECT)
     # INJECT: [class=0][id u16 LE][action=press(1)].
-    assert frame.type == FrameType.INJECT
-    assert bytes(frame.payload) == bytes([0, 7, 0, 1])
+    assert sent == [bytes([0, 7, 0, 1])]
 
 
 def test_transform_verbs_reach_the_wire_ungated():
@@ -2738,10 +2742,7 @@ def test_a_transform_survives_the_query_roundtrip():
 def test_the_op_bytes_are_the_ones_the_wire_uses():
     # `op` crosses the ABI as a plain byte, so a disagreement here is a wrong transform on the wire,
     # not a type error.
-    assert (int(TransformOp.REMAP), int(TransformOp.SWAP)) == (0, 1)
-    assert not hasattr(TransformOp, "SCALE")
-    assert not hasattr(TransformOp, "INVERT")
-    assert not hasattr(Transform.swap(Axis.X, Axis.Y), "scale")
+    assert (int(TransformOp.REMAP), int(TransformOp.SWAP), int(TransformOp.COPY)) == (0, 1, 2)
 
 
 def test_a_pan_axis_transform_is_first_class():
@@ -2768,12 +2769,9 @@ def test_a_pan_axis_transform_is_first_class():
 
 def test_transform_validation_errors_have_their_own_exception():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        # Remap cannot move an axis into a usage.
+        # A swap exchanges two controls of one kind.
         with pytest.raises(TransformOpFieldsError):
-            d.transform(
-                Transform(TransformOp.REMAP, LockTarget.x(), LockTarget.button(Button.LEFT))
-            )
-        # Both ops move a value, so a field onto itself names no operation at all.
+            d.transform(Transform.swap(Axis.X, Button.LEFT))
         with pytest.raises(TransformOpFieldsError):
             d.transform(Transform(TransformOp.SWAP, LockTarget.y(), LockTarget.y()))
         with pytest.raises(TransformOpFieldsError):
@@ -2905,7 +2903,7 @@ def test_close_on_another_thread_ends_a_blocked_recv(open_stream):
 
     with MockBox() as mock, Device.with_mock(mock) as d:
         if open_stream == "catch":
-            stream = d.catch_events(CatchFilter.everything())
+            stream = d.catch_events(CatchFilter.watch_axes())
         elif open_stream == "input":
             stream = d.input_events(CatchFilter.all_input())
         else:

@@ -1,5 +1,7 @@
 //! Decoded `RESP(STATS)`: delivery and telemetry counters (§4.6).
 
+use crate::protocol::opcode::RESP_STATS_LEN;
+
 /// Box-side delivery and telemetry counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Stats {
@@ -27,17 +29,23 @@ pub struct Stats {
     /// Relayed traffic and commands that went no further, never native input.
     pub relay_drops: u32,
     /// Times the box released host-set session state (locks, held input, subscriptions, rules,
-    /// transforms, the clip, an LED override). 0 at boot; wraps, so compare for inequality. The crate
-    /// watches it and re-sends all of that state except the LED override.
+    /// transforms, the clip, an LED override), or a pad connected after it discarded a press or held
+    /// value for want of one. 0 at boot; wraps, so compare for inequality. The crate watches it and
+    /// re-sends all of that state except the LED override.
     pub session: u16,
     /// Restarts of the host chip since the device chip booted.
     pub host_restarts: u16,
+    /// Audio packets lost from the real device to the PC (a game pad's microphone).
+    pub audio_in_drops: u32,
+    /// Audio packets lost from the PC to the real device (a game pad's speaker, headset and haptic
+    /// actuators).
+    pub audio_out_drops: u32,
 }
 
 impl Stats {
     /// Decodes a `RESP(STATS)` payload (§4.6).
     pub(crate) fn from_payload(p: &[u8]) -> Option<Self> {
-        if p.len() < 33 {
+        if p.len() < RESP_STATS_LEN {
             return None;
         }
         Some(Stats {
@@ -54,6 +62,8 @@ impl Stats {
             relay_drops: u32::from_le_bytes([p[25], p[26], p[27], p[28]]),
             session: u16::from_le_bytes([p[29], p[30]]),
             host_restarts: u16::from_le_bytes([p[31], p[32]]),
+            audio_in_drops: u32::from_le_bytes([p[33], p[34], p[35], p[36]]),
+            audio_out_drops: u32::from_le_bytes([p[37], p[38], p[39], p[40]]),
         })
     }
 }

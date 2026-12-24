@@ -1,13 +1,14 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 
 use crate::error::{Error, Result};
-use crate::protocol::FrameType;
 use crate::protocol::command::{query_payload, transfer_payload};
 use crate::protocol::opcode::{Q_OPTIONS, XFER_LAST, XFER_RESP_HDR};
+use crate::protocol::{FrameType, Resp, parse_resp};
 use crate::types::{Setup, TransferOutcome, TransferStage, TransferStatus};
 
 use super::{Link, LinkInner};
@@ -156,6 +157,26 @@ pub(crate) fn deliver(
     }
 }
 
+/// A query whose reply is read later.
+pub(crate) struct Unread {
+    pending: Arc<Mutex<HashMap<u8, PendingEntry>>>,
+    pub(crate) seq: u8,
+    pub(crate) gen_id: u64,
+    rx: flume::Receiver<Vec<u8>>,
+}
+
+impl Unread {
+    pub(crate) fn reply(&self) -> Option<Resp> {
+        parse_resp(&self.rx.try_recv().ok()?)
+    }
+}
+
+impl Drop for Unread {
+    fn drop(&mut self) {
+        cancel(&self.pending, self.seq, self.gen_id);
+    }
+}
+
 impl LinkInner {
     pub(crate) fn cancel_query(&self, seq: u8, gen_id: u64) {
         cancel(&self.pending, seq, gen_id);
@@ -199,6 +220,17 @@ impl Link {
 
     pub(crate) fn register_query(&self, what: u8) -> Result<(u8, u64, flume::Receiver<Vec<u8>>)> {
         self.register_query_with(what, &query_payload(what))
+    }
+
+    // The caller sends the query, under this `seq`.
+    pub(crate) fn register_unread(&self, what: u8) -> Unread {
+        let (seq, gen_id, rx) = self.register_pending(what);
+        Unread {
+            pending: Arc::clone(&self.inner.pending),
+            seq,
+            gen_id,
+            rx,
+        }
     }
 
     // An option reply leads with the Q_OPTIONS selector, not the id, so correlation matches on

@@ -55,7 +55,7 @@ impl Device {
         if !allow {
             // Serialised against re-asserts like the rewrite mutators; rolled back on a failed send
             // so DesiredState and the box stay in step.
-            let _serial = self.link.reassert_guard();
+            let _guard = self.link.state_guard();
             let (held, consuming) = {
                 let mut d = self.link.desired().lock();
                 let held = d.held_rewrites();
@@ -177,10 +177,12 @@ impl Device {
     /// interval; values above 100 overlap and are allowed. A command loop at the native report rate
     /// keeps each command whole, on one report.
     ///
+    /// A pad control moved to a new value gets there in a straight line over the same time.
+    ///
     /// The box learns the interval from `MOVE` arrivals and spreads nothing until it has
     /// ([`SpreadStatus::span_us`](crate::SpreadStatus)). Motion asking for exact timing is released
-    /// at once: [`move_rel_now`](Self::move_rel_now), [`flush_motion`](Self::flush_motion) and
-    /// [`discard_motion`](Self::discard_motion).
+    /// at once: [`move_rel_now`](Self::move_rel_now) and the other `_now` moves,
+    /// [`flush_motion`](Self::flush_motion) and [`discard_motion`](Self::discard_motion).
     ///
     /// ```no_run
     /// # use medius::{Device, Result};

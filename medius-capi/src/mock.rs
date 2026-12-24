@@ -8,7 +8,8 @@ use medius::{Device, MockBox};
 
 use crate::convert::{
     clip_action_to_c, clip_status_from_c, clock_domain_from_c, device_info_from_c,
-    emit_pace_from_c, frame_type_from_c, opt_slice, traffic_class_from_c,
+    emit_pace_from_c, frame_type_from_c, opt_slice, pad_axes_from_c, pad_motion_from_c,
+    pad_output_from_c, pad_touch_from_c, traffic_class_from_c,
 };
 use crate::ctypes::*;
 use crate::device::MediusDevice;
@@ -91,7 +92,7 @@ pub unsafe extern "C" fn medius_mock_set_device_info(
     });
 }
 
-/// Set the mock's whole CAPS reply (mouse and keyboard).
+/// Set the mock's whole CAPS reply (mouse, keyboard and pad).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_caps(mock: *mut MediusMockBox, value: MediusCaps) {
     with_mock(mock, |m| {
@@ -118,6 +119,15 @@ pub unsafe extern "C" fn medius_mock_set_kbd_caps(mock: *mut MediusMockBox, valu
     });
 }
 
+/// Set only the pad half of the capabilities. A `kind` no `MEDIUS_PAD_KIND_*` constant names reads as
+/// `GENERIC`, as the wire decoder reads one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_mock_set_pad_caps(mock: *mut MediusMockBox, value: MediusPadCaps) {
+    with_mock(mock, |m| {
+        let _ = m.clone().with_pad_caps(value.into());
+    });
+}
+
 /// Set the mock's RATE reply.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_rate(mock: *mut MediusMockBox, value: MediusRate) {
@@ -139,7 +149,7 @@ pub unsafe extern "C" fn medius_mock_set_stats(mock: *mut MediusMockBox, value: 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_locks(mock: *mut MediusMockBox, value: MediusLocks) {
     with_mock(mock, |m| {
-        let _ = m.clone().with_locks(value.into());
+        let _ = m.clone().with_locks((&value).into());
     });
 }
 
@@ -296,6 +306,18 @@ pub unsafe extern "C" fn medius_mock_set_clip_settings(
     });
 }
 
+/// Set the triggers `medius_device_query_clip_triggers` reads from the mock. An entry whose source, edge or
+/// action no constant names is ignored.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_mock_set_clip_triggers(
+    mock: *mut MediusMockBox,
+    value: MediusClipTriggers,
+) {
+    with_mock(mock, |m| {
+        m.set_clip_triggers(crate::convert::clip_triggers_from_c(&value))
+    });
+}
+
 /// Run one packet through the mock's packet triggers, as the box does for a packet crossing `class`
 /// at `id` in `direction` with first bytes `head[0..head_len]`. The most specific matching trigger
 /// counts the packet in `hits`. Returns whether that trigger drives its action on this packet,
@@ -449,7 +471,8 @@ pub unsafe extern "C" fn medius_mock_push_motion(
     });
 }
 
-/// Push a USAGE_EVENT as if the box sent it (a `MEDIUS_CATCH_EVENT_KIND_USAGES` event).
+/// Push a USAGE_EVENT as if the box sent it (a `MEDIUS_CATCH_EVENT_KIND_USAGES` event). A subscription starts
+/// with the state the last push of each class left, stamped 0.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_push_usages(
     mock: *mut MediusMockBox,
@@ -508,6 +531,64 @@ pub unsafe extern "C" fn medius_mock_push_traffic(
             e.true_len,
             &e.bytes[..n],
         );
+    });
+}
+
+/// Push a PAD_EVENT of stick and trigger values as if the box sent it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_mock_push_pad_axes(
+    mock: *mut MediusMockBox,
+    seq: u8,
+    ts_us: u32,
+    event: MediusPadAxisEvent,
+) {
+    with_mock(mock, |m| {
+        m.push_pad_axes(seq, pad_axes_from_c(ts_us, event))
+    });
+}
+
+/// Push a PAD_EVENT of gyro and accelerometer values as if the box sent it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_mock_push_pad_motion(
+    mock: *mut MediusMockBox,
+    seq: u8,
+    ts_us: u32,
+    event: MediusPadMotionEvent,
+) {
+    with_mock(mock, |m| {
+        m.push_pad_motion(seq, pad_motion_from_c(ts_us, event))
+    });
+}
+
+/// Push a finger's PAD_EVENT as if the box sent it. `event.finger` takes a `MEDIUS_PAD_TOUCH_*`
+/// constant; any other value is ignored.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_mock_push_pad_touch(
+    mock: *mut MediusMockBox,
+    seq: u8,
+    ts_us: u32,
+    event: MediusPadTouchEvent,
+) {
+    with_mock(mock, |m| {
+        if let Some(event) = pad_touch_from_c(ts_us, event) {
+            m.push_pad_touch(seq, event);
+        }
+    });
+}
+
+/// Push a PAD_EVENT of an output the game set as if the box sent it. `event.output` takes a
+/// `MEDIUS_PAD_OUTPUT_*` constant; any other value is ignored, as is a light's `level` above 255.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_mock_push_pad_output(
+    mock: *mut MediusMockBox,
+    seq: u8,
+    ts_us: u32,
+    event: MediusPadOutputEvent,
+) {
+    with_mock(mock, |m| {
+        if let Some(event) = pad_output_from_c(ts_us, event) {
+            m.push_pad_output(seq, event);
+        }
     });
 }
 

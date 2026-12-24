@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use super::opcode::{
     OPT_BEARING, OPT_EMIT, OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD,
-    Q_CAPS, Q_CATCH, Q_CLIP, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS, Q_OPTIONS, Q_PATCHES,
-    Q_RATE, Q_REWRITE, Q_STATS, Q_TRANSFORMS, Q_VERSION,
+    Q_CAPS, Q_CATCH, Q_CLIP, Q_CLIP_TRIGGERS, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS,
+    Q_OPTIONS, Q_PATCHES, Q_RATE, Q_REWRITE, Q_STATS, Q_TRANSFORMS, Q_VERSION,
 };
 use crate::types::{
-    Bearing, Caps, CatchState, ClipStatus, DeviceInfo, EmitPaceStatus, FirmwareInfo, Health,
-    ImperfectStatus, Locks, LogLevel, LogLine, PatchSet, Rate, RenderStatus, RewriteTable,
+    Bearing, Caps, CatchState, ClipStatus, ClipTrigger, DeviceInfo, EmitPaceStatus, FirmwareInfo,
+    Health, ImperfectStatus, Locks, LogLevel, LogLine, PatchSet, Rate, RenderStatus, RewriteTable,
     SpreadStatus, Stats, Transforms, Version,
 };
 
@@ -39,6 +39,8 @@ pub enum Resp {
     ExactPolling(bool),
     /// `RESP(CLIP)`: clip ring and playback status.
     Clip(ClipStatus),
+    /// `RESP(CLIP_TRIGGERS)`: the clip triggers on controls and bus events (§4.20).
+    ClipTriggers(Vec<ClipTrigger>),
     /// `RESP(FIRMWARE)`: both chips' versions and slot state (§4.16).
     Firmware(FirmwareInfo),
     /// `RESP(REWRITE)`: the rewrite-rule table summary (§4.17).
@@ -85,6 +87,7 @@ pub fn parse_resp(payload: &[u8]) -> Option<Resp> {
         Q_LOCKS => Locks::from_payload(payload).map(Resp::Locks),
         Q_CATCH => CatchState::from_payload(payload).map(Resp::Catch),
         Q_CLIP => ClipStatus::from_payload(payload).map(Resp::Clip),
+        Q_CLIP_TRIGGERS => ClipTrigger::decode_list(payload).map(Resp::ClipTriggers),
         Q_FIRMWARE => FirmwareInfo::from_payload(payload).map(Resp::Firmware),
         Q_REWRITE => RewriteTable::from_payload(payload).map(Resp::Rewrite),
         Q_PATCHES => PatchSet::from_payload(payload).map(Resp::Patches),

@@ -1,7 +1,8 @@
 use crate::link::reconcile::{DesiredState, clip_packet_key, clip_trigger_key};
 use crate::types::{
     Action, Blanket, Button, ClipAction, ClipPacketTrigger, ClipPacketTriggerEntry, ClipSettings,
-    ClipState, ClipStatus, ClipTrigger, Direction, Edge, Key, MediaKey, TrafficClass, Usage,
+    ClipState, ClipStatus, ClipTrigger, Direction, Edge, Key, MediaKey, PadAxis, TrafficClass,
+    Usage,
 };
 
 #[test]
@@ -242,17 +243,38 @@ fn a_button_blanket_re_expands_when_the_declared_count_changes() {
 }
 
 #[test]
-fn an_undone_button_release_restores_the_blanket() {
+fn an_undone_button_lock_restores_the_blanket() {
     // A single-button write that bursts the blanket rolls back to the blanket if its frame was
     // never sent, not to the rows the burst created.
     let mut d = DesiredState::default();
     d.note_declared_buttons(8);
-    d.apply_lock((LOCK_CLS_BTN, LOCK_ID_ALL, LOCK_DIR_BOTH), LOCK_SCALE_BLOCK);
-    let before = d.held_locks();
-    let undo = d.apply_lock((LOCK_CLS_BTN, 0, LOCK_DIR_BOTH), LOCK_SCALE_PASS);
-    assert_eq!(d.held_locks().len(), 7); // burst to eight, minus the released button
+    d.apply_lock((LOCK_CLS_BTN, LOCK_ID_ALL, LOCK_DIR_POS), LOCK_SCALE_BLOCK);
+    let undo = d.apply_lock((LOCK_CLS_BTN, 0, LOCK_DIR_NEG), LOCK_SCALE_BLOCK);
     d.restore_lock(undo);
-    assert_eq!(d.held_locks(), before);
+    let held = d.held_locks();
+    assert_eq!(held.len(), 8);
+    assert_eq!(held[0], ((LOCK_CLS_BTN, 0, LOCK_DIR_POS), LOCK_SCALE_BLOCK));
+    d.note_declared_buttons(12);
+    assert_eq!(d.held_locks().len(), 12);
+}
+
+#[test]
+fn an_undone_unlock_leaves_the_lock_released() {
+    let mut d = DesiredState::default();
+    d.note_declared_buttons(8);
+    d.apply_lock((X.0, X.1, LOCK_DIR_BOTH), 40);
+    d.apply_lock((LOCK_CLS_BTN, LOCK_ID_ALL, LOCK_DIR_BOTH), LOCK_SCALE_BLOCK);
+    d.apply_lock((LOCK_CLS_MEDIA, 0xEA, LOCK_DIR_BOTH), LOCK_SCALE_BLOCK);
+    let undo = d.apply_lock((X.0, X.1, LOCK_DIR_BOTH), LOCK_SCALE_PASS);
+    d.restore_lock(undo);
+    // A scale above full pass unlocks a one-bit usage.
+    let undo = d.apply_lock((LOCK_CLS_BTN, 0, LOCK_DIR_BOTH), 200);
+    d.restore_lock(undo);
+    let undo = d.apply_lock((LOCK_CLS_MEDIA, 0xEA, LOCK_DIR_BOTH), LOCK_SCALE_PASS);
+    d.restore_lock(undo);
+    let held: Vec<_> = d.held_locks().iter().map(|&(key, _)| key).collect();
+    let rest: Vec<_> = (1..8).map(|b| (LOCK_CLS_BTN, b, LOCK_DIR_BOTH)).collect();
+    assert_eq!(held, rest);
 }
 
 #[test]
@@ -376,11 +398,6 @@ fn an_undone_apply_leaves_the_state_exactly_as_it_was() {
     let undo = d.apply_lock((LOCK_CLS_MEDIA, 0x30, LOCK_DIR_BOTH), LOCK_SCALE_BLOCK);
     d.restore_lock(undo);
     assert_eq!((d.held_locks(), d.is_idle()), before);
-
-    // And the case that cleared a row: undoing an unlock puts the lock back.
-    let undo = d.apply_lock((X.0, X.1, LOCK_DIR_BOTH), LOCK_SCALE_PASS);
-    d.restore_lock(undo);
-    assert_eq!((d.held_locks(), d.is_idle()), before);
 }
 
 #[test]
@@ -433,17 +450,6 @@ fn rewrite_overwrite_keeps_one_row() {
 }
 
 #[test]
-fn rewrite_remove_and_restore() {
-    let mut d = DesiredState::default();
-    d.apply_rewrite(stored(9, 1));
-    let key = stored(9, 1).key();
-    let undo = d.remove_rewrite(key);
-    assert!(d.held_rewrites().is_empty());
-    d.restore_rewrite(undo); // a frame never sent is rolled back
-    assert_eq!(d.held_rewrites().len(), 1);
-}
-
-#[test]
 fn rewrite_apply_undo_puts_it_back() {
     let mut d = DesiredState::default();
     let undo = d.apply_rewrite(stored(9, 1));
@@ -470,65 +476,41 @@ fn reset_clears_rewrites_too() {
     assert!(d.is_idle());
 }
 
-// --- field transforms (§3.15): session state re-asserted like locks/rewrites ---
+// --- transforms (§3.15): session state re-asserted like locks and rewrites ---
 
-use crate::link::reconcile::StoredTransform;
+const PAIR: ((u8, u16), (u8, u16)) = ((13, 0), (12, 13));
 
-fn stored_xf(sclass: u8, sid: u16, dclass: u8, did: u16) -> StoredTransform {
-    StoredTransform {
-        op: 0, // Remap
-        sclass,
-        sid,
-        dclass,
-        did,
+#[test]
+fn an_unsent_transform_leaves_the_one_it_overwrote() {
+    let mut d = DesiredState::default();
+    let key = (PAIR.0, PAIR.1, 1);
+    let prior = d.apply_transform(key, vec![1]);
+    d.restore_transform(key, prior);
+    assert!(d.is_idle());
+    d.apply_transform(key, vec![1]);
+    let prior = d.apply_transform(key, vec![2]);
+    assert_eq!(d.held_transforms(), [[2]]);
+    d.restore_transform(key, prior);
+    assert_eq!(d.held_transforms(), [[1]]);
+}
+
+#[test]
+fn a_transform_removal_takes_its_side_or_both() {
+    let mut d = DesiredState::default();
+    for side in [-1, 1] {
+        d.apply_transform((PAIR.0, PAIR.1, side), vec![side as u8]);
     }
-}
-
-#[test]
-fn transform_is_held_and_non_idle() {
-    let mut d = DesiredState::default();
-    d.apply_transform(stored_xf(3, 1, 3, 1));
-    assert!(!d.is_idle());
-    assert_eq!(d.held_transforms().len(), 1);
-}
-
-#[test]
-fn transform_overwrite_keeps_one_row() {
-    let mut d = DesiredState::default();
-    d.apply_transform(stored_xf(3, 1, 3, 1));
-    let mut r = stored_xf(3, 1, 3, 1);
-    r.op = 1; // same key (source, dest), new op
-    d.apply_transform(r);
-    let held = d.held_transforms();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0].op, 1);
-}
-
-#[test]
-fn transform_remove_and_restore() {
-    let mut d = DesiredState::default();
-    d.apply_transform(stored_xf(3, 1, 3, 1));
-    let key = stored_xf(3, 1, 3, 1).key();
-    let undo = d.remove_transform(key);
-    assert!(d.held_transforms().is_empty());
-    d.restore_transform(undo); // a frame never sent is rolled back
-    assert_eq!(d.held_transforms().len(), 1);
-}
-
-#[test]
-fn transform_apply_undo_puts_it_back() {
-    let mut d = DesiredState::default();
-    let undo = d.apply_transform(stored_xf(3, 1, 3, 1));
-    d.restore_transform(undo);
-    assert!(d.held_transforms().is_empty());
+    d.remove_transform((PAIR.0, PAIR.1, -1));
+    assert_eq!(d.held_transforms(), [[1]]);
+    d.apply_transform((PAIR.0, PAIR.1, -1), vec![9]);
+    d.remove_transform((PAIR.0, PAIR.1, 0));
     assert!(d.is_idle());
 }
 
 #[test]
 fn clear_transforms_empties_the_table() {
     let mut d = DesiredState::default();
-    d.apply_transform(stored_xf(3, 0, 3, 0));
-    d.apply_transform(stored_xf(3, 1, 3, 1));
+    d.apply_transform((PAIR.0, PAIR.1, 1), vec![1]);
     d.clear_transforms();
     assert!(d.held_transforms().is_empty());
 }
@@ -536,7 +518,7 @@ fn clear_transforms_empties_the_table() {
 #[test]
 fn reset_clears_transforms_too() {
     let mut d = DesiredState::default();
-    d.apply_transform(stored_xf(3, 1, 3, 1));
+    d.apply_transform((PAIR.0, PAIR.1, 1), vec![1]);
     d.clear(); // the RESET path
     assert!(d.held_transforms().is_empty());
     assert!(d.is_idle());
@@ -562,9 +544,23 @@ fn a_loaded_clip_a_setting_or_a_trigger_is_not_idle() {
     let on = |edge| ClipTrigger::new(Key::new(0x3A), edge, ClipAction::Start);
     d.clip_bind(on(Edge::Press));
     d.clip_bind(on(Edge::Release));
-    d.clip_unbind(&clip_trigger_key(&on(Edge::Press)));
+    d.clip_unbind(clip_trigger_key(Key::new(0x3A).into(), Edge::Press, 0));
     assert!(!d.is_idle());
     d.clip_triggers_clear();
+    assert!(d.is_idle());
+
+    // A level's sign is part of the key, and a removal without one takes both.
+    let past = |level| ClipTrigger::new(PadAxis::LeftX, Edge::Press, ClipAction::Start).past(level);
+    let key = |level| clip_trigger_key(PadAxis::LeftX.into(), Edge::Press, level);
+    d.clip_bind(past(-5));
+    d.clip_bind(past(5));
+    d.clip_unbind(key(-1));
+    assert!(!d.is_idle());
+    d.clip_unbind(key(1));
+    assert!(d.is_idle());
+    d.clip_bind(past(-5));
+    d.clip_bind(past(5));
+    d.clip_unbind(key(0));
     assert!(d.is_idle());
 
     // A packet trigger is held under its whole key: the mask is part of it.
@@ -587,6 +583,29 @@ fn a_loaded_clip_a_setting_or_a_trigger_is_not_idle() {
     d.clip_packet_bind(&t(0xFF));
     d.clip_triggers_clear();
     assert!(d.is_idle());
+}
+
+// The box runs the triggers one report fires in the order they were set, and drops a new one past 32.
+#[test]
+fn a_replay_binds_the_triggers_the_box_held_in_its_order() {
+    let on = |key: u8, action| ClipTrigger::new(Key::new(key), Edge::Press, action);
+    let mut d = DesiredState::default();
+    for key in (4..=36).rev() {
+        d.clip_bind(on(key, ClipAction::Start));
+    }
+    d.clip_bind(on(30, ClipAction::Stop));
+    let replayed = |d: &DesiredState| -> Vec<(u8, u8)> {
+        let frames = d.clip_config_frames();
+        frames.iter().map(|(_, p)| (p[1], p[4])).collect()
+    };
+    let want: Vec<_> = (5..=36)
+        .rev()
+        .map(|key| (key, u8::from(key == 30)))
+        .collect();
+    assert_eq!(replayed(&d), want);
+    let read_back = [on(9, ClipAction::Stop), on(8, ClipAction::Stop)];
+    d.clip_adopt(&ClipStatus::default(), &ClipSettings::default(), &read_back);
+    assert_eq!(replayed(&d), [(9, 1), (8, 1)]);
 }
 
 // The box removes every consuming packet trigger when the opt-in goes off, and holds the rest.
@@ -630,7 +649,7 @@ fn the_opt_in_going_off_drops_the_consuming_packet_triggers() {
     };
     for consume in [false, true] {
         let mut d = DesiredState::default();
-        d.clip_adopt(&ClipStatus::default(), &adopted(consume));
+        d.clip_adopt(&ClipStatus::default(), &adopted(consume), &[]);
         assert_eq!(d.clip_packet_drop_consuming().len(), consume as usize);
         assert_eq!(d.is_idle(), consume);
     }
@@ -676,7 +695,7 @@ fn a_reconnect_adopts_what_the_box_still_holds_of_a_clip() {
         Direction::IN,
         ClipAction::Start,
     ));
-    d.clip_adopt(&empty, &plain);
+    d.clip_adopt(&empty, &plain, &[]);
     assert!(
         d.is_idle(),
         "a box that lost the clip leaves nothing to keep alive"
@@ -684,7 +703,7 @@ fn a_reconnect_adopts_what_the_box_still_holds_of_a_clip() {
 
     let held = |status: &ClipStatus, settings: &ClipSettings| {
         let mut d = DesiredState::default();
-        d.clip_adopt(status, settings);
+        d.clip_adopt(status, settings, &[]);
         !d.is_idle()
     };
     assert!(held(
@@ -772,7 +791,7 @@ fn a_reconnect_adopts_what_the_box_still_holds_of_a_clip() {
         ),
     ] {
         let mut d = DesiredState::default();
-        d.clip_adopt(&empty, &only);
+        d.clip_adopt(&empty, &only, &[]);
         for other in (0..4).filter(|&o| o != id) {
             d.clip_setting(other, 0);
         }
@@ -782,21 +801,16 @@ fn a_reconnect_adopts_what_the_box_still_holds_of_a_clip() {
     }
 
     // An adopted trigger is the one `unbind` removes, and an adopted setting the one `set` overwrites.
+    let trigger = ClipTrigger::new(Button::SIDE1, Edge::Press, ClipAction::Toggle);
     let bound = ClipSettings {
-        triggers: vec![ClipTrigger::new(
-            Button::SIDE1,
-            Edge::Press,
-            ClipAction::Toggle,
-        )],
         ride: true,
         ..plain.clone()
     };
     let mut d = DesiredState::default();
-    d.clip_adopt(&empty, &bound);
+    d.clip_adopt(&empty, &bound, &[trigger]);
     d.clip_setting(3, 0);
     assert!(!d.is_idle());
-    let (class, id) = Usage::from(Button::SIDE1).class_id();
-    d.clip_unbind(&(class, id, 1));
+    d.clip_unbind(clip_trigger_key(trigger.on, trigger.edge, 0));
     assert!(d.is_idle());
 
     // An adopted packet trigger alone holds the keepalive, under the key `unbind_packet` removes.
@@ -812,7 +826,7 @@ fn a_reconnect_adopts_what_the_box_still_holds_of_a_clip() {
     };
     assert!(held(&empty, &watching));
     let mut d = DesiredState::default();
-    d.clip_adopt(&empty, &watching);
+    d.clip_adopt(&empty, &watching, &[]);
     // Every part of the key tells two triggers apart.
     for other in [
         ClipPacketTrigger {
@@ -862,7 +876,7 @@ fn a_reconnect_that_finds_the_clip_gone_reports_it_lost() {
     ] {
         let mut d = DesiredState::default();
         d.clip_loaded(loaded);
-        d.clip_adopt(status, &plain);
+        d.clip_adopt(status, &plain, &[]);
         assert_eq!(
             d.clip_lost(),
             lost,
@@ -873,8 +887,8 @@ fn a_reconnect_that_finds_the_clip_gone_reports_it_lost() {
     // It stands across a later adoption, until an append or a clear.
     let mut d = DesiredState::default();
     d.clip_loaded(true);
-    d.clip_adopt(&gone, &plain);
-    d.clip_adopt(&gone, &plain);
+    d.clip_adopt(&gone, &plain, &[]);
+    d.clip_adopt(&gone, &plain, &[]);
     assert!(d.clip_lost());
     d.clip_loaded(true);
     assert!(!d.clip_lost());

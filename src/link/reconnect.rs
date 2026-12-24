@@ -5,17 +5,16 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::error::{Error, Result};
-use crate::protocol::command::{
-    catch_payload, inject_payload, lock_payload, rewrite_payload, transform_payload,
-};
-use crate::protocol::opcode::{Q_CAPS, Q_CLIP, Q_VERSION};
+use crate::protocol::command::{inject_payload, lock_payload, rewrite_payload};
+use crate::protocol::opcode::{MV_F_NOW, Q_CAPS, Q_CLIP, Q_CLIP_TRIGGERS, Q_STATS, Q_VERSION};
 use crate::protocol::{FrameDecoder, FrameType, PROTO_VER, Resp, encode, parse_resp};
 use crate::transport::Transport;
-use crate::types::{ClipSettings, ClipStatus, Version};
+use crate::types::{ClipSettings, ClipStatus, ClipTrigger, Version};
 
+use super::catch::{CatchReg, resubscribe_payloads};
 use super::correlation::HELLO_SEQ;
 use super::counters::Counters;
-use super::reconcile::DesiredState;
+use super::reconcile::{DesiredState, send_let_gos};
 use super::restart::RestartWatch;
 use super::slot::TransportSlot;
 use super::{Link, write_frame};
@@ -43,9 +42,10 @@ pub(crate) struct ReconnectCtx {
     pub(crate) seq: Arc<AtomicU8>,
     pub(crate) counters: Arc<Counters>,
     pub(crate) desired: Arc<Mutex<DesiredState>>,
+    pub(crate) events: Arc<Mutex<CatchReg>>,
     pub(crate) reconnect_lock: Arc<Mutex<()>>,
     pub(crate) identity: Arc<Mutex<Option<BoxIdentity>>>,
-    // The lock subscribe and unsubscribe commit under.
+    // The lock each change to `desired` commits under.
     pub(crate) catch_lock: Arc<Mutex<()>>,
     // Both halves of the update reply path.
     pub(crate) held_updates: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -121,12 +121,23 @@ fn probe_caps(transport: &dyn Transport) -> Option<u8> {
     .filter(|&n| n > 0)
 }
 
+fn probe_session(transport: &dyn Transport) -> Option<u16> {
+    probe(transport, Q_STATS, |p| match parse_resp(p) {
+        Some(Resp::Stats(s)) => Some(s.session),
+        _ => None,
+    })
+}
+
 // A drop shorter than the box's silence window leaves the clip, its settings and triggers; a longer
 // one clears them.
-pub(crate) fn probe_clip(transport: &dyn Transport) -> Option<(ClipStatus, ClipSettings)> {
-    probe(transport, Q_CLIP, |p| {
+pub(crate) fn probe_clip(
+    transport: &dyn Transport,
+) -> Option<(ClipStatus, ClipSettings, Vec<ClipTrigger>)> {
+    let (status, settings) = probe(transport, Q_CLIP, |p| {
         Some((ClipStatus::from_payload(p)?, ClipSettings::from_payload(p)?))
-    })
+    })?;
+    let triggers = probe(transport, Q_CLIP_TRIGGERS, ClipTrigger::decode_list)?;
+    Some((status, settings, triggers))
 }
 
 fn reconnect(ctx: &ReconnectCtx) -> Result<()> {
@@ -214,7 +225,20 @@ fn adopt_first(
         // Held from the clip read to the end of the replay. A clip call sends and records under
         // this lock, so the call lands wholly before or after the read and its adoption.
         let _reassert = ctx.catch_lock.lock();
-        let clip = if restarted { None } else { probe_clip(&*port) };
+        let clip = if restarted {
+            None
+        } else {
+            // Ahead of the clip read, or it adopts what the caller let go on the dropped link.
+            let _ = send_let_gos(&ctx.desired, |ty, payload| {
+                Ok(port.write_all(&encode(ty, PROBE_SEQ, payload)?)?)
+            });
+            // The replay below covers a release from before this reading.
+            if let Some(session) = probe_session(&*port) {
+                ctx.restart.note_session(session);
+            }
+            probe_clip(&*port)
+        };
+        ctx.events.lock().forget_state();
         ctx.transport.swap(port);
         ctx.held_updates.lock().clear();
         while ctx.updates_rx.try_recv().is_ok() {}
@@ -234,8 +258,8 @@ fn adopt_first(
         }
         // The replay sends no clip (the caller reloads one). Adopting what the box still holds lets
         // the keepalive keep it.
-        if let Some((status, settings)) = clip {
-            ctx.desired.lock().clip_adopt(&status, &settings);
+        if let Some((status, settings, triggers)) = clip {
+            ctx.desired.lock().clip_adopt(&status, &settings, &triggers);
         }
         return reapply_held_locked(ctx);
     }
@@ -261,8 +285,8 @@ fn reapply_held_locked(ctx: &ReconnectCtx) -> Result<()> {
     )
 }
 
-// Re-sends everything held, under the caller's `catch_lock`. `with_clip` adds the clip's settings and
-// triggers, for a box that restarted and holds none of them.
+// Sends what was let go, then everything held, under the caller's `catch_lock`. `with_clip` adds the clip's
+// settings and triggers, for a box that restarted and holds none of them.
 pub(crate) fn reapply_locked(
     transport: &TransportSlot,
     write_lock: &Mutex<()>,
@@ -271,10 +295,12 @@ pub(crate) fn reapply_locked(
     desired: &Mutex<DesiredState>,
     with_clip: bool,
 ) -> Result<()> {
-    let (held, held_locks, catch, rewrites, transforms, clip) = {
+    let (moves, held, outputs, held_locks, catch, rewrites, transforms, clip) = {
         let d = desired.lock();
         (
+            d.held_moves(),
             d.held().collect::<Vec<_>>(),
+            d.held_outputs(),
             d.held_locks(),
             d.catch(),
             d.held_rewrites(),
@@ -290,12 +316,21 @@ pub(crate) fn reapply_locked(
         let seq = seq.fetch_add(1, Ordering::Relaxed);
         write_frame(transport, write_lock, counters, seq, ty, payload)
     };
+    send_let_gos(desired, send)?;
+    // Ahead of the injects, or a pad finger goes down before its position is set.
+    for mut payload in moves {
+        payload.push(MV_F_NOW);
+        send(FrameType::Move, &payload)?;
+    }
     for (usage, action) in held {
         let (class, id) = usage.class_id();
         send(
             FrameType::Inject,
             &inject_payload(class, id, action.as_u8()),
         )?;
+    }
+    for payload in outputs {
+        send(FrameType::Output, &payload)?;
     }
     // Scales: like injection, the firmware clears them after ~1 s of silence. Without this re-send,
     // native input runs unscaled after a longer blip.
@@ -306,13 +341,9 @@ pub(crate) fn reapply_locked(
         )?;
     }
     // Catch table: a drop past the ~1 s silence window clears it, and without this the stream
-    // receives nothing. Idempotent after a short drop.
-    for f in catch.values() {
-        let (class, id) = f.wire();
-        send(
-            FrameType::Catch,
-            &catch_payload(class, id, f.direction().as_u8(), 1, f.capture().as_u8()),
-        )?;
+    // receives nothing. After a short drop, a usage may have been let go unseen.
+    for payload in resubscribe_payloads(&catch) {
+        send(FrameType::Catch, &payload)?;
     }
     // Rewrite table: a drop past the silence window, or a re-clone, clears it on the box.
     for r in rewrites {
@@ -332,12 +363,9 @@ pub(crate) fn reapply_locked(
         )?;
     }
     // Transform table, likewise (§3.15): each is sent as state 1 (add/overwrite), idempotent after
-    // a short drop. If a swapped-in device lacks an entry's field, the box doesn't hold that entry.
-    for t in transforms {
-        send(
-            FrameType::Transform,
-            &transform_payload(t.op, t.sclass, t.sid, t.dclass, t.did, 1),
-        )?;
+    // a short drop. If a swapped-in device lacks an entry's control, the box doesn't hold that entry.
+    for payload in transforms {
+        send(FrameType::Transform, &payload)?;
     }
     for (ty, payload) in clip {
         send(ty, &payload)?;
@@ -364,6 +392,7 @@ impl Link {
             seq: Arc::clone(&self.inner.seq),
             counters: Arc::clone(&self.inner.counters),
             desired: Arc::clone(&self.inner.desired),
+            events: Arc::clone(&self.inner.events),
             reconnect_lock: Arc::clone(&self.inner.reconnect_lock),
             identity: Arc::clone(&self.inner.identity),
             catch_lock: Arc::clone(&self.inner.catch_lock),

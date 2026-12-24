@@ -47,8 +47,7 @@ class _Stream(Handle):
         return bool(self._call(fn, max(0, math.ceil(ms)), ctypes.byref(out)))
 
     def _ended(self) -> DisconnectedError:
-        text = "stream closed" if self._closing else "device disconnected"
-        return DisconnectedError(Status.ERR_DISCONNECTED, text)
+        return DisconnectedError(Status.ERR_DISCONNECTED, "stream closed")
 
     def __iter__(self):
         while True:
@@ -61,7 +60,8 @@ class _Stream(Handle):
 
 
 class EventStream(_Stream):
-    """A live CATCH event stream. Iterate it to consume events until the link drops."""
+    """A live CATCH event stream. Iterate it to consume events until a reset or a close. A dropped
+    link leaves it open."""
 
     _free = "medius_event_stream_free"
     _end = "medius_event_stream_close"
@@ -90,7 +90,7 @@ class EventStream(_Stream):
 
     @property
     def is_connected(self) -> bool:
-        """Whether the box is still delivering.
+        """Whether the stream is still open, a dropped link included.
 
         `try_recv` and `recv_timeout` return `None` both for "nothing yet" and for "nothing ever
         again"; this tells them apart.
@@ -108,10 +108,12 @@ class EventStream(_Stream):
 
 
 class InputStream(_Stream):
-    """A live stream of decoded input: press and release edges, and motion.
+    """A live stream of decoded input: press and release edges, motion, and a game pad's values.
 
-    The box sends held-usage snapshots; this diffs them into edges. Iterate it to consume events
-    until the link drops.
+    The box sends held-usage snapshots; this diffs them into edges. What is held when the stream starts
+    gives no press: a receive adds it to `held`, and its release is an event. A usage that went down or
+    came up while the link was dropped is one event once it's back. Iterate it to consume events until a
+    reset or a close. A dropped link leaves it open.
     """
 
     _free = "medius_input_stream_free"
@@ -152,7 +154,7 @@ class InputStream(_Stream):
 
     @property
     def is_connected(self) -> bool:
-        """Whether the box is still delivering. See `EventStream.is_connected`."""
+        """Whether the stream is still open. See `EventStream.is_connected`."""
         return bool(self._call(_native.lib.medius_input_stream_is_connected))
 
 
@@ -224,7 +226,8 @@ class Timeline(Handle):
 
 
 class LogStream(_Stream):
-    """A device LOG stream. Iterate it to consume lines until the link drops."""
+    """A device LOG stream. Iterate it to consume lines until a close. A dropped link leaves it
+    open."""
 
     _free = "medius_log_stream_free"
     _end = "medius_log_stream_close"
@@ -249,7 +252,7 @@ class LogStream(_Stream):
 
     @property
     def is_connected(self) -> bool:
-        """Whether the box is still delivering. See `EventStream.is_connected`."""
+        """Whether the stream is still open. See `EventStream.is_connected`."""
         return bool(self._call(_native.lib.medius_log_stream_is_connected))
 
     def clone(self) -> "LogStream":

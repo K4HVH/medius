@@ -1,9 +1,16 @@
-//! Relative-axis drive for the injection verbs: `move` drives a [`Motion`], `inject` sets a
-//! momentary [`Usage`](crate::Usage).
+//! Drive for the injection verbs: `move` drives a [`Motion`], `inject` sets a momentary
+//! [`Usage`](crate::Usage).
 
-use crate::protocol::opcode::{MV_F_DISCARD, MV_F_FLUSH, MV_F_NOW};
+use crate::protocol::opcode::{
+    INJ_MOTION_ACCEL, INJ_MOTION_CURSOR, INJ_MOTION_FIRST_FINGER, INJ_MOTION_GYRO,
+    INJ_MOTION_LEFT_STICK, INJ_MOTION_LEFT_TRIGGER, INJ_MOTION_PAN, INJ_MOTION_RIGHT_STICK,
+    INJ_MOTION_RIGHT_TRIGGER, INJ_MOTION_SECOND_FINGER, INJ_MOTION_WHEEL, MV_F_DISCARD, MV_F_FLUSH,
+    MV_F_NOW,
+};
+use crate::types::{PadStick, PadTouch, PadTrigger};
 
-/// Relative axis for [`move_axis`](crate::Device::move_axis).
+/// What a [`move_axis`](crate::Device::move_axis) moves: a mouse axis by a delta, or a game pad control
+/// to a value that stays until the next move of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Motion {
     /// X and Y cursor axes together.
@@ -12,18 +19,73 @@ pub enum Motion {
     Wheel(i16),
     /// AC Pan (horizontal scroll), a full peer of the wheel.
     Pan(i16),
+    /// Both axes of a stick; see [`move_stick`](crate::Device::move_stick).
+    Stick { stick: PadStick, x: i32, y: i32 },
+    /// A trigger's pull; see [`move_trigger`](crate::Device::move_trigger).
+    Trigger { trigger: PadTrigger, value: i32 },
+    /// The gyro; see [`move_gyro`](crate::Device::move_gyro).
+    Gyro { x: i32, y: i32, z: i32 },
+    /// The accelerometer; see [`move_accel`](crate::Device::move_accel).
+    Accel { x: i32, y: i32, z: i32 },
+    /// An injected finger's position; see [`move_finger`](crate::Device::move_finger).
+    Finger { finger: PadTouch, x: u16, y: u16 },
 }
 
-/// Whether a delta obeys [`set_movement_riding`](crate::Device::set_movement_riding) or bypasses
-/// it: the `NOW` bit of the `MOVE` flags byte (§3.1).
+impl Motion {
+    pub(crate) fn is_pad(self) -> bool {
+        !matches!(
+            self,
+            Motion::Cursor { .. } | Motion::Wheel(_) | Motion::Pan(_)
+        )
+    }
+
+    // `[motion u8][fields]` (§3.1), without `MOVE`'s flags.
+    pub(crate) fn fields(self) -> Vec<u8> {
+        fn le<const N: usize, const M: usize>(motion: u8, values: [[u8; N]; M]) -> Vec<u8> {
+            [&[motion], values.as_flattened()].concat()
+        }
+        match self {
+            Motion::Cursor { dx, dy } => le(INJ_MOTION_CURSOR, [dx, dy].map(i16::to_le_bytes)),
+            Motion::Wheel(dz) => le(INJ_MOTION_WHEEL, [dz.to_le_bytes()]),
+            Motion::Pan(dpan) => le(INJ_MOTION_PAN, [dpan.to_le_bytes()]),
+            Motion::Stick { stick, x, y } => {
+                let motion = match stick {
+                    PadStick::Left => INJ_MOTION_LEFT_STICK,
+                    PadStick::Right => INJ_MOTION_RIGHT_STICK,
+                };
+                le(motion, [x, y].map(i32::to_le_bytes))
+            }
+            Motion::Trigger { trigger, value } => {
+                let motion = match trigger {
+                    PadTrigger::Left => INJ_MOTION_LEFT_TRIGGER,
+                    PadTrigger::Right => INJ_MOTION_RIGHT_TRIGGER,
+                };
+                le(motion, [value.to_le_bytes()])
+            }
+            Motion::Gyro { x, y, z } => le(INJ_MOTION_GYRO, [x, y, z].map(i32::to_le_bytes)),
+            Motion::Accel { x, y, z } => le(INJ_MOTION_ACCEL, [x, y, z].map(i32::to_le_bytes)),
+            Motion::Finger { finger, x, y } => {
+                let motion = match finger {
+                    PadTouch::First => INJ_MOTION_FIRST_FINGER,
+                    PadTouch::Second => INJ_MOTION_SECOND_FINGER,
+                };
+                le(motion, [x, y].map(u16::to_le_bytes))
+            }
+        }
+    }
+}
+
+/// Whether a move obeys [`set_movement_riding`](crate::Device::set_movement_riding) and
+/// [`set_spread`](crate::Device::set_spread) or bypasses them: the `NOW` bit of the `MOVE` flags byte
+/// (§3.1).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MoveTiming {
-    /// Follow the movement-riding option. On: wait for a native cursor-motion report to carry this
-    /// delta. Off (the box default): nothing waits.
+    /// Follow both options. With riding on, a delta waits for a native cursor-motion report to carry
+    /// it. Off (the box default): nothing waits. A pad control's value never waits.
     #[default]
     Ride = 0,
-    /// Emit on the next mouse report, native or one the box makes, whatever the riding option.
+    /// Emit whole in the next report, native or one the box makes, whatever the options.
     Now = MV_F_NOW,
 }
 

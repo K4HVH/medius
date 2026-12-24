@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::started;
 use crate::protocol::FrameType;
 use crate::types::{Button, CatchFilter, Class, Direction, LogLevel, Usage};
 use crate::{Device, Error, MockBox};
@@ -24,7 +25,7 @@ fn catch_frames(mock: &MockBox) -> Vec<u8> {
 #[test]
 fn closing_an_event_stream_wakes_a_receiver_blocked_on_a_clone() {
     let dev = Device::with_mock(MockBox::new());
-    let s = dev.catch_events([CatchFilter::everything()]).unwrap();
+    let s = started(&dev, [CatchFilter::everything()]);
     let blocked = s.clone();
     let (tx, rx) = mpsc::channel();
     let t = thread::spawn(move || tx.send(blocked.recv()).unwrap());
@@ -181,7 +182,7 @@ fn an_input_stream_recv_timeout_of_zero_reads_what_is_queued() {
 fn closing_wakes_an_async_receiver_of_each_stream() {
     use futures::executor::block_on;
     let dev = Device::with_mock(MockBox::new());
-    let events = dev.catch_events([CatchFilter::everything()]).unwrap();
+    let events = started(&dev, [CatchFilter::everything()]);
     let logs = dev.logs();
     let (on_events, on_logs) = (events.clone(), logs.clone());
     let (tx, rx) = mpsc::channel();

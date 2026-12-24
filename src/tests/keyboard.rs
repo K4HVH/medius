@@ -37,7 +37,9 @@ fn key_modifier_classification() {
 #[test]
 fn kbd_caps_decodes() {
     use crate::Caps;
-    let c = Caps::from_payload(&[3, 0, 0, 0, 0xFF, 0x0B, 0x02]).unwrap();
+    let mut p = [0; 29];
+    p[..7].copy_from_slice(&[3, 0, 0, 0, 0xFF, 0x0B, 0x02]);
+    let c = Caps::from_payload(&p).unwrap();
     let k = c.keyboard;
     assert_eq!(k.n_keys, 0xFF);
     assert!(k.nkro && k.has_consumer && k.has_report_id);

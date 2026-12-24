@@ -20,6 +20,10 @@ pub(crate) mod lock;
 mod log;
 mod media;
 mod mouse_caps;
+pub(crate) mod output;
+mod pad;
+mod pad_caps;
+pub(crate) mod pad_event;
 pub(crate) mod patch;
 mod port;
 mod rate;
@@ -41,27 +45,39 @@ pub use catch::{
     Capture, CatchClass, CatchEntry, CatchFilter, CatchState, DirectionMeaning, TrafficClass,
 };
 pub use clip::{
-    CLIP_EDGES_MAX, CLIP_ENTRY_MAX, CLIP_RAW_MAX, ClipAction, ClipBuilder, ClipFrame,
-    ClipPacketTrigger, ClipPacketTriggerEntry, ClipSettings, ClipState, ClipStatus, ClipTrigger,
-    Edge,
+    CLIP_EDGES_MAX, CLIP_ENTRY_MAX, CLIP_MOVES_MAX, CLIP_OUTPUTS_MAX, CLIP_RAW_MAX, ClipAction,
+    ClipBuilder, ClipFrame, ClipPacketTrigger, ClipPacketTriggerEntry, ClipSettings, ClipSource,
+    ClipState, ClipStatus, ClipTrigger, Edge,
 };
 pub use clock::{ClockDomain, ClockEstimate, Stamped, Timeline, Timestamped};
 pub use counters::CountersSnapshot;
 pub use device_info::{DeviceInfo, DeviceKind};
 pub use direction::Direction;
 pub use emit_pace::{EmitPace, EmitPaceStatus};
-pub use event::{BusEvent, CatchEvent, ControlStatus, MotionEvent, TrafficEvent, UsageSnapshot};
+pub use event::{
+    BusEvent, BusEventKind, CatchEvent, ControlStatus, MotionEvent, TrafficEvent, UsageSnapshot,
+};
 pub use health::Health;
 pub use imperfect::ImperfectStatus;
 pub use inject::{Motion, MoveTiming, PendingMotion};
 pub use input::{Input, InputEvent};
 pub use kbd_caps::KbdCaps;
-pub use keyboard::Key;
+pub use keyboard::{Key, KeyLight};
 pub use led::{LedMode, LedTarget};
 pub use lock::{Blanket, LockEntry, LockScope, LockTarget, Locks};
 pub use log::{LogLevel, LogLine};
 pub use media::MediaKey;
 pub use mouse_caps::MouseCaps;
+pub use output::{OutputTarget, OutputValue, ReleaseTarget, Rgb, TriggerEffect};
+pub use pad::{
+    PadAxis, PadButton, PadHaptic, PadLight, PadMotion, PadMotor, PadOutput, PadStick, PadTouch,
+    PadTouchAxis, PadTrigger, Touch,
+};
+pub use pad_caps::{PadCaps, PadKind};
+pub use pad_event::{
+    PadAxisEvent, PadEffect, PadEffectKind, PadMotionEvent, PadOutputEvent, PadOutputValue,
+    PadTouchEvent,
+};
 pub use patch::{Patch, PatchEntry, PatchKey, PatchSection, PatchSet};
 pub use port::PortInfo;
 pub use rate::Rate;

@@ -18,6 +18,12 @@ pub struct MediusLogStream {
 }
 
 /// Subscribe to the catch stream for `filters[0..n]` (built with the `medius_catch_filter_*` helpers), writing the handle to `*out`.
+///
+/// A stream starts with the box's state (the starting state): a held-usage snapshot for each class it
+/// watches, its `direction` `MEDIUS_DIRECTION_BOTH`, and the current sticks, triggers, fingers and outputs
+/// it watches. An output the game hasn't set gives nothing. For a class another stream already watches, the
+/// state is the class's last event, with that event's stamp. The state comes again after a reconnect or a
+/// session release, whose changes went unseen.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_catch_events(
     dev: *mut MediusDevice,
@@ -224,11 +230,13 @@ pub struct MediusInputStream {
     pub(crate) inner: medius::InputStream,
 }
 
-/// Subscribe to decoded input edges for `filters[0..n]`, writing the handle to `*out`.
+/// Subscribe to decoded input edges for `filters[0..n]`, writing the handle to `*out`. What is held when the
+/// stream starts gives no press: a receive adds it to `medius_input_stream_held`, and its release is an
+/// event. A usage that went down or came up while the link was dropped is one event once it's back.
 ///
-/// Every filter must name an input class and cover both edges; build them with
-/// `medius_catch_filter_watch*` or `medius_catch_filter_all_input`. A traffic class, the everything
-/// filter, or a one-edge filter is refused.
+/// Every filter must name an input class and cover both edges of a usage or both signs of an axis; build
+/// them with `medius_catch_filter_watch*` or `medius_catch_filter_all_input`. A traffic class, the
+/// everything filter, or a filter narrowed to one edge or sign is refused.
 ///
 /// # Safety
 /// `filters` must point to `n` readable `MediusCatchFilter`; `dev` and `out` must be non-null.
@@ -536,7 +544,7 @@ pub unsafe extern "C" fn medius_timeline_samples(t: *mut MediusTimeline, domain:
     })
 }
 
-/// Whether the box is still delivering to this stream.
+/// Whether this stream is still open, a dropped link included.
 ///
 /// `medius_event_stream_recv_timeout` and `_try_recv` return `false` both for "nothing yet" and for
 /// "nothing ever again"; this tells them apart.
@@ -553,8 +561,7 @@ pub unsafe extern "C" fn medius_event_stream_is_connected(stream: *mut MediusEve
     })
 }
 
-/// Whether the box is still delivering to this input stream. See
-/// `medius_event_stream_is_connected`.
+/// Whether this input stream is still open. See `medius_event_stream_is_connected`.
 ///
 /// # Safety
 /// `stream` must be a live handle, or null.
@@ -670,7 +677,7 @@ pub unsafe extern "C" fn medius_log_stream_try_recv(
     })
 }
 
-/// Whether the box is still delivering to this LOG stream. See `medius_event_stream_is_connected`.
+/// Whether this LOG stream is still open. See `medius_event_stream_is_connected`.
 ///
 /// # Safety
 /// `stream` must be a live handle, or null.

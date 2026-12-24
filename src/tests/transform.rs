@@ -1,60 +1,38 @@
-//! `TRANSFORM` (§3.15): payload bytes, op/field vocabulary, `RESP(TRANSFORMS)` decode (no per-entry
-//! state byte), and the MockBox round-trip through the table lifecycle.
+//! `TRANSFORM` (§3.15): payload bytes, op and control vocabulary, `RESP(TRANSFORMS)` decode, and the
+//! MockBox round trip through the table lifecycle.
 
 use crate::protocol::command::transform_payload;
 use crate::protocol::{Resp, parse_resp};
-use crate::types::{Axis, Button, Class, Key, LockTarget, MediaKey, Transform, TransformOp, Usage};
+use crate::types::{
+    Axis, Button, Class, Key, KeyLight, LockTarget, PadAxis, PadHaptic, PadLight, PadMotor,
+    Transform, TransformOp, Usage,
+};
 
 #[test]
 fn transform_payload_bytes() {
-    // REMAP X (axis class 3, id 0) -> Y (id 1), state add.
-    let p = transform_payload(0, 3, 0, 3, 1, 1);
+    // Remap X (class 3, id 0) to Y (id 1).
+    let p = transform_payload(0, (3, 0), (3, 1), 1, None);
     assert_eq!(p, [0, 3, 0x00, 0x00, 3, 0x01, 0x00, 1]);
-}
-
-#[test]
-fn transform_payload_high_ids() {
-    // REMAP Button 6 (class 0) -> Media 0x0233 (class 2): a u8 truncation of `did` fails here.
-    let p = transform_payload(0, 0, 6, 2, 0x0233, 1);
+    // Button 6 (class 0) to media 0x0233 (class 2): a u8 truncation of the id fails here.
+    let p = transform_payload(0, (0, 6), (2, 0x0233), 1, None);
     assert_eq!(p, [0, 0, 0x06, 0x00, 2, 0x33, 0x02, 1]);
-}
-
-#[test]
-fn transform_clear_sentinel_bytes() {
     // The whole-table clear: op ignored, both classes 0xFF, both ids 0xFFFF, state 0.
-    let p = transform_payload(0, 0xFF, 0xFFFF, 0xFF, 0xFFFF, 0);
+    let p = transform_payload(0, (0xFF, 0xFFFF), (0xFF, 0xFFFF), 0, None);
     assert_eq!(p, [0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
 }
 
-#[test]
-fn resp_transforms_decode() {
-    // [16][flags 0][n 1] then one entry: Swap, X <-> Y. No state byte and no scale per entry.
-    let p = [16, 0, 1, 1, 3, 0x00, 0x00, 3, 0x01, 0x00];
-    let Some(Resp::Transforms(t)) = parse_resp(&p) else {
-        panic!("not a RESP(TRANSFORMS)");
-    };
-    assert!(!t.table_full);
-    assert_eq!(t.entries.len(), 1);
-    let e = t.entries[0];
-    assert_eq!(e.op, TransformOp::Swap);
-    assert_eq!(e.source, LockTarget::Axis(Axis::X));
-    assert_eq!(e.dest, LockTarget::Axis(Axis::Y));
-}
-
+// A u8 truncation of `did` (0x0233 to 0x33) fails here.
 #[test]
 fn resp_transforms_high_bytes_and_full_flag() {
-    // Hand-computed: table-full flag set, one cross-class remap Button(6) -> Media(0x0233). A u8
-    // truncation of `did` (0x0233 -> 0x33) fails here.
-    let p = [16, 0x01, 1, 0, 0x00, 0x06, 0x00, 2, 0x33, 0x02];
+    let p = [
+        16, 0x01, 1, 0, 0x00, 0x06, 0x00, 2, 0x33, 0x02, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
     let Some(Resp::Transforms(t)) = parse_resp(&p) else {
         panic!("not a RESP(TRANSFORMS)");
     };
     assert!(t.table_full);
-    assert_eq!(t.entries.len(), 1);
-    let e = t.entries[0];
-    assert_eq!(e.op, TransformOp::Remap);
-    assert_eq!(e.source, LockTarget::Usage(Usage::new(Class::Button, 6)));
-    assert_eq!(e.dest, LockTarget::Usage(Usage::new(Class::Media, 0x0233)));
+    let to_media = Transform::remap(Button::new(6), Usage::new(Class::Media, 0x0233));
+    assert_eq!(t.entries, [to_media]);
 }
 
 #[test]
@@ -72,7 +50,8 @@ fn transform_op_wire() {
     assert_eq!(TransformOp::Swap.as_u8(), 1);
     assert_eq!(TransformOp::from_u8(0), Some(TransformOp::Remap));
     assert_eq!(TransformOp::from_u8(1), Some(TransformOp::Swap));
-    assert_eq!(TransformOp::from_u8(2), None);
+    assert_eq!(TransformOp::from_u8(2), Some(TransformOp::Copy));
+    assert_eq!(TransformOp::from_u8(3), None);
 }
 
 #[test]
@@ -101,97 +80,56 @@ fn transform_field_class_id_roundtrips() {
 
 #[test]
 fn transform_key_identifies_the_entry() {
-    // Same (source, dest) is one key (the box overwrites the op in place); differing in either field
-    // is another.
     let a = Transform::remap(Axis::X, Axis::Y);
-    let b = Transform::swap(Axis::X, Axis::Y);
-    let c = Transform::remap(Axis::X, Axis::Wheel);
-    assert_eq!(a.key(), b.key());
-    assert_ne!(a.key(), c.key());
-    assert_eq!(a.key().source, LockTarget::Axis(Axis::X));
-    assert_eq!(a.key().dest, LockTarget::Axis(Axis::Y));
+    assert_eq!(a.key(), Transform::swap(Axis::X, Axis::Y).key());
+    assert_ne!(a.key(), Transform::remap(Axis::X, Axis::Wheel).key());
+    // Each side of 0 is an entry; the size of the level isn't.
+    let past = |level| Transform::remap(PadAxis::LeftX, Key::A).past(level).key();
+    assert_eq!(past(100), past(200));
+    assert_ne!(past(100), past(-100));
 }
 
 #[test]
-fn a_built_transform_equals_its_own_readback() {
-    // The readback is the command that rebuilds the entry, so it compares equal to what was built;
-    // every frame field is in the RESP row.
-    let t = Transform::swap(Axis::X, Axis::Y);
-    let (sc, si) = t.source.class_id();
-    let (dc, di) = t.dest.class_id();
-    let p = transform_payload(t.op.as_u8(), sc, si, dc, di, 1);
-    let resp = [vec![16u8, 0, 1], p[..7].to_vec()].concat();
-    let Some(Resp::Transforms(back)) = parse_resp(&resp) else {
-        panic!("not a RESP(TRANSFORMS)");
-    };
-    assert_eq!(back.entries[0], t);
+fn a_factor_is_in_65536ths() {
+    let scaled = |f| Transform::copy(Axis::X, Axis::Y).scaled(f).amount;
+    assert_eq!(
+        [1.0, 0.5, -1.0, 2.25, 0.1].map(scaled),
+        [65536, 32768, -65536, 147456, 6554]
+    );
 }
 
+// Every kind pairs with every other, and a swap takes two of one kind.
 #[test]
 fn transform_op_admits_mirrors_the_box() {
-    use LockTarget::Axis as A;
-    let x = A(Axis::X);
-    let y = A(Axis::Y);
-    let btn = LockTarget::from(Button::new(6));
-    let key = LockTarget::from(Key::A);
-    let media = LockTarget::from(MediaKey::VOLUME_UP);
-
-    // Neither op takes one field as both ends: a move needs two.
-    assert!(!TransformOp::Swap.admits(x, x));
-    assert!(!TransformOp::Remap.admits(x, x));
-    assert!(!TransformOp::Remap.admits(btn, btn));
-    // Swap: two different axes.
-    assert!(TransformOp::Swap.admits(x, y));
-    assert!(!TransformOp::Swap.admits(x, btn));
-    // Remap: axis->axis, button->button, button->key, button->media; nothing else.
-    assert!(TransformOp::Remap.admits(x, y));
-    assert!(TransformOp::Remap.admits(btn, LockTarget::from(Button::new(7))));
-    assert!(TransformOp::Remap.admits(btn, key));
-    assert!(TransformOp::Remap.admits(btn, media));
-    assert!(!TransformOp::Remap.admits(x, btn));
-    assert!(!TransformOp::Remap.admits(key, key));
-}
-
-#[test]
-fn the_held_table_keeps_installation_order_through_every_mutation() {
-    use crate::device::transform::to_stored;
-    use crate::link::reconcile::DesiredState;
-
-    let a = to_stored(&Transform::swap(Axis::Y, Axis::Wheel)); // key (3,1,3,2)
-    let b = to_stored(&Transform::remap(Axis::X, Axis::Y)); // key (3,0,3,1), sorts first
-    let c = to_stored(&Transform::remap(Axis::Wheel, Axis::X)); // key (3,2,3,0)
-
-    let mut d = DesiredState::default();
-    d.apply_transform(a.clone());
-    d.apply_transform(b.clone());
-    d.apply_transform(c.clone());
-    assert_eq!(
-        d.held_transforms(),
-        vec![a.clone(), b.clone(), c.clone()],
-        "installation order, not key order"
-    );
-
-    // An overwrite keeps the row's position, the way the box does.
-    let a2 = to_stored(&Transform::remap(Axis::Y, Axis::Wheel));
-    d.apply_transform(a2.clone());
-    assert_eq!(d.held_transforms(), vec![a2.clone(), b.clone(), c.clone()]);
-
-    // A removal rolled back puts the entry where it was, not at the end.
-    let undo = d.remove_transform(b.key());
-    assert_eq!(d.held_transforms(), vec![a2.clone(), c.clone()]);
-    d.restore_transform(undo);
-    assert_eq!(d.held_transforms(), vec![a2.clone(), b.clone(), c.clone()]);
-
-    // And an insert rolled back leaves nothing behind.
-    let e = to_stored(&Transform::remap(Axis::X, Axis::Wheel));
-    let undo = d.apply_transform(e.clone());
-    d.restore_transform(undo);
-    assert_eq!(d.held_transforms(), vec![a2.clone(), b.clone(), c.clone()]);
-
-    assert!(d.holds_transform(b.key()));
-    assert_eq!(d.transform_count(), 3);
-    d.clear_transforms();
-    assert!(d.held_transforms().is_empty());
+    let switch: LockTarget = Button::new(6).into();
+    let motion: LockTarget = Axis::X.into();
+    let value: LockTarget = PadAxis::LeftX.into();
+    let kinds = [
+        (switch, KeyLight::CapsLock.into()),
+        (motion, Axis::Y.into()),
+        (value, PadMotor::Low.into()),
+    ];
+    for (i, (from, _)) in kinds.into_iter().enumerate() {
+        for (j, (_, to)) in kinds.into_iter().enumerate() {
+            assert!(TransformOp::Remap.admits(from, to), "{from:?} {to:?}");
+            assert!(TransformOp::Copy.admits(from, to), "{from:?} {to:?}");
+            assert_eq!(
+                TransformOp::Swap.admits(from, to),
+                i == j,
+                "{from:?} {to:?}"
+            );
+        }
+        assert!(!TransformOp::Remap.admits(from, from), "{from:?}");
+    }
+    // A colour holds more than one number, and an actuator plays audio.
+    for none in [
+        LockTarget::PadLight(PadLight::Colour),
+        PadLight::Player.into(),
+        PadHaptic::Left.into(),
+    ] {
+        assert!(!TransformOp::Copy.admits(none, value), "{none:?}");
+        assert!(!TransformOp::Copy.admits(value, none), "{none:?}");
+    }
 }
 
 #[cfg(feature = "mock")]
@@ -200,7 +138,13 @@ mod mock_roundtrip {
     use crate::types::{
         Axis, Button, Key, LockTarget, MouseCaps, Transform, TransformOp, Transforms,
     };
-    use crate::{Device, FrameType, MockBox};
+    use crate::{Device, FrameType, MockBox, PadAxis, PadButton, PadCaps, PadKind};
+
+    // A set the crate wouldn't send.
+    fn raw_set(device: &Device, t: &Transform) {
+        let payload = crate::device::transform::set_payload(t);
+        device.link.send(FrameType::Transform, &payload).unwrap();
+    }
 
     #[test]
     fn set_query_and_clear_roundtrip() {
@@ -284,14 +228,8 @@ mod mock_roundtrip {
     fn op_class_pair_is_rejected_before_the_wire() {
         let mock = MockBox::new();
         let device = Device::with_mock(mock.clone());
-        // A swap of an axis with a button has no mechanism: only two axes exchange.
+        // Only two controls of one kind exchange.
         let bad = Transform::new(TransformOp::Swap, Axis::X, Button::LEFT);
-        assert!(matches!(
-            device.transform(&bad),
-            Err(Error::TransformOpFields { .. })
-        ));
-        // A remap of an axis onto a button has none either.
-        let bad = Transform::remap(Axis::X, Button::LEFT);
         assert!(matches!(
             device.transform(&bad),
             Err(Error::TransformOpFields { .. })
@@ -303,9 +241,7 @@ mod mock_roundtrip {
     }
 
     #[test]
-    fn a_field_onto_itself_is_rejected_before_the_wire() {
-        // Both ops move a value, so one field as both ends names no operation. Weighing in place is
-        // `scale`.
+    fn a_control_onto_itself_is_rejected_before_the_wire() {
         let mock = MockBox::new();
         let device = Device::with_mock(mock.clone());
         for bad in [
@@ -324,20 +260,58 @@ mod mock_roundtrip {
     #[test]
     fn the_box_refuses_a_self_pair_on_its_own() {
         // The crate refuses one too, so use the raw send: a host without the guard must not install a
-        // field onto itself, which would zero it with no error.
+        // control onto itself, which would zero it with no error.
         let mock = MockBox::new();
         let device = Device::with_mock(mock.clone());
-        device
-            .transform_send(&Transform::remap(Axis::X, Axis::X), 1)
-            .unwrap();
-        device
-            .transform_send(&Transform::swap(Axis::X, Axis::X), 1)
-            .unwrap();
+        raw_set(&device, &Transform::remap(Axis::X, Axis::X));
+        raw_set(&device, &Transform::swap(Axis::X, Axis::X));
         assert!(mock.saw(FrameType::Transform), "both reached the wire");
         assert!(
             device.query_transforms().unwrap().entries.is_empty(),
             "and the box held neither"
         );
+    }
+
+    // The box holds no transform or clip trigger on these, so the crate would replay them for good.
+    #[test]
+    fn a_usage_no_device_has_is_refused_by_both_tables() {
+        use crate::types::{Class, ClipAction, ClipTrigger, Edge, Usage};
+        let mock = MockBox::new();
+        let device = Device::with_mock(mock.clone());
+        let clip = device.clip();
+        let calls = |u: Usage| {
+            [
+                device.transform(&Transform::remap(u, Button::LEFT)),
+                device.transform(&Transform::remap(Button::LEFT, u)),
+                device.untransform(&Transform::remap(u, Button::LEFT)),
+                clip.bind(ClipTrigger::new(u, Edge::Press, ClipAction::Stop)),
+                clip.unbind(u, Edge::Press),
+            ]
+        };
+        for (class, id) in [
+            (Class::Button, 16),
+            (Class::Key, 0x03),
+            (Class::Key, 0x100),
+            (Class::Media, 0),
+        ] {
+            for got in calls(Usage::new(class, id)) {
+                assert!(
+                    matches!(got, Err(Error::UnknownId { class: c, id: i }) if (c, i) == (class, id)),
+                    "{class:?} {id}: {got:?}"
+                );
+            }
+        }
+        assert_eq!(mock.recorded(), 0);
+        for (class, id) in [
+            (Class::Button, 15),
+            (Class::Key, 0x04),
+            (Class::Key, 0xFF),
+            (Class::Media, 1),
+        ] {
+            for got in calls(Usage::new(class, id)) {
+                got.unwrap();
+            }
+        }
     }
 
     #[test]
@@ -370,7 +344,7 @@ mod mock_roundtrip {
     }
 
     #[test]
-    fn an_undeclared_field_is_refused_by_the_box_not_the_crate() {
+    fn an_undeclared_control_is_refused_by_the_box_not_the_crate() {
         // The default mock has no AC Pan or keyboard, so these structurally valid entries are sent
         // and the box refuses them: sent, but absent from the readback.
         let mock = MockBox::new();
@@ -383,7 +357,7 @@ mod mock_roundtrip {
         );
         assert!(
             device.query_transforms().unwrap().entries.is_empty(),
-            "the box declares neither field, so it holds neither entry"
+            "the clone declares neither control, so the box holds neither entry"
         );
         assert!(!device.query_health().unwrap().transform_on);
     }
@@ -410,9 +384,7 @@ mod mock_roundtrip {
         assert_eq!(table.entries.len(), Transforms::CAPACITY);
         assert!(!table.table_full);
         // One past is refused by the crate before it is sent, so make the box say so itself.
-        device
-            .transform_send(&Transform::swap(Axis::X, Axis::Y), 1)
-            .unwrap();
+        raw_set(&device, &Transform::swap(Axis::X, Axis::Y));
         let table = device.query_transforms().unwrap();
         assert_eq!(table.entries.len(), Transforms::CAPACITY);
         assert!(table.table_full);
@@ -433,92 +405,50 @@ mod mock_roundtrip {
         assert!(device.query_transforms().unwrap().entries.is_empty());
     }
 
-    // The (source, dest) bytes of every TRANSFORM frame the host has sent, in order.
-    fn transform_keys(mock: &MockBox) -> Vec<(u8, u16, u8, u16)> {
-        mock.recorded_frames()
-            .into_iter()
-            .filter(|f| f.ty == FrameType::Transform)
-            .map(|f| {
-                let p = f.payload;
-                (
-                    p[1],
-                    u16::from_le_bytes([p[2], p[3]]),
-                    p[4],
-                    u16::from_le_bytes([p[5], p[6]]),
-                )
-            })
-            .collect()
-    }
-
     #[test]
-    fn a_reapply_re_sends_held_transforms_in_installation_order() {
-        // The box applies transforms in table order and two writing one field do not commute, so
-        // the replay must rebuild the order, not only the set.
-        let mock = MockBox::new();
+    fn each_side_of_0_is_one_entry_and_a_reapply_repeats_both() {
+        let mock = MockBox::new().with_pad_caps(PadCaps {
+            kind: PadKind::XInput,
+            buttons: u64::MAX,
+            axes: 0x3F,
+            ..PadCaps::default()
+        });
         let device = Device::with_mock(mock.clone());
-        let swap_y_wheel = Transform::swap(Axis::Y, Axis::Wheel); // key (3,1,3,2)
-        let remap_xy = Transform::remap(Axis::X, Axis::Y); // key (3,0,3,1), sorts first
-        device.transform(&swap_y_wheel).unwrap();
-        device.transform(&remap_xy).unwrap();
-        let installed = transform_keys(&mock);
-        assert_eq!(installed, vec![(3, 1, 3, 2), (3, 0, 3, 1)]);
+        let left = Transform::remap(PadAxis::LeftX, PadButton::DpadLeft);
+        let half = left.past(-16000);
+        device.transform(&half).unwrap();
+        device.transform(&left.past(100)).unwrap();
+        device.transform(&left.past(16000)).unwrap();
+        let entries = device.query_transforms().unwrap().entries;
+        assert_eq!(entries, [half, left.past(16000)]);
 
         mock.clear_recorded();
         device.reapply().unwrap();
-        assert_eq!(
-            transform_keys(&mock),
-            installed,
-            "a reconnect must replay the table in the order it was built, not in key order"
-        );
-    }
-
-    #[test]
-    fn the_readback_comes_back_in_apply_order() {
-        // The box->host half of ordering; the replay tests cover host->box.
-        let device = Device::with_mock(MockBox::new());
-        let first = Transform::swap(Axis::Y, Axis::Wheel); // key (3,1,3,2)
-        let second = Transform::remap(Axis::X, Axis::Y); // key (3,0,3,1), sorts BELOW the first
-        device.transform(&first).unwrap();
-        device.transform(&second).unwrap();
-        let table = device.query_transforms().unwrap();
-        assert_eq!(
-            table.entries,
-            vec![first, second],
-            "the readback must carry installation order, not key order"
-        );
-        // An overwrite keeps its row, so the order does not change and the new op is the one read.
-        let reop = Transform::remap(Axis::Y, Axis::Wheel);
-        device.transform(&reop).unwrap();
-        let table = device.query_transforms().unwrap();
-        assert_eq!(table.entries[0], reop);
-        assert_eq!(table.entries[1], second);
-    }
-
-    #[test]
-    fn an_overwrite_keeps_its_position_in_the_replay() {
-        let mock = MockBox::new();
-        let device = Device::with_mock(mock.clone());
-        device
-            .transform(&Transform::swap(Axis::Y, Axis::Wheel))
-            .unwrap();
-        device
-            .transform(&Transform::remap(Axis::X, Axis::Y))
-            .unwrap();
-        // Re-set the first entry at a new op: it is the same key, so it stays first.
-        device
-            .transform(&Transform::remap(Axis::Y, Axis::Wheel))
-            .unwrap();
-        mock.clear_recorded();
-        device.reapply().unwrap();
-        assert_eq!(transform_keys(&mock), vec![(3, 1, 3, 2), (3, 0, 3, 1)]);
-        // And the replayed op is the one that is live, not the one it replaced.
-        let ops: Vec<u8> = mock
+        let sent: Vec<Vec<u8>> = mock
             .recorded_frames()
             .into_iter()
             .filter(|f| f.ty == FrameType::Transform)
-            .map(|f| f.payload[0])
+            .map(|f| f.payload)
             .collect();
-        assert_eq!(ops[0], TransformOp::Remap.as_u8());
+        assert_eq!(
+            sent,
+            [
+                [
+                    0, 13, 0, 0, 12, 13, 0, 1, 0x80, 0xC1, 0xFF, 0xFF, 0, 0, 0, 0
+                ],
+                [
+                    0, 13, 0, 0, 12, 13, 0, 1, 0x80, 0x3E, 0x00, 0x00, 0, 0, 0, 0
+                ],
+            ]
+        );
+
+        device.untransform(&left.past(-1)).unwrap();
+        let entries = device.query_transforms().unwrap().entries;
+        assert_eq!(entries, [left.past(16000)]);
+        device.transform(&half).unwrap();
+        device.untransform(&left).unwrap();
+        assert!(device.query_transforms().unwrap().entries.is_empty());
+        assert!(device.link.desired().lock().is_idle());
     }
 
     #[test]

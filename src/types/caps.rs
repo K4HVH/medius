@@ -1,12 +1,12 @@
 //! Decoded `RESP(CAPS)`: capabilities of the whole cloned device (§4.4).
 
-use super::{KbdCaps, MouseCaps};
+use super::{KbdCaps, MouseCaps, PadCaps, PadKind};
 use crate::protocol::opcode::{
     CAP_PAN, CAP_REPORT_ID, CAP_WHEEL, CAP_X, CAP_Y, CAPS_CD_KBD, CAPS_CD_MOUSE, KBC_CONSUMER,
-    KBC_NKRO, KBC_REPORT_ID, KBC_SYSTEM,
+    KBC_NKRO, KBC_REPORT_ID, KBC_SYSTEM, RESP_CAPS_LEN,
 };
 
-/// Capability summary of the cloned device, mouse and keyboard, from one
+/// Capability summary of the cloned device, mouse, keyboard and game pad, from one
 /// [`caps()`](crate::Device::caps) query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Caps {
@@ -19,6 +19,8 @@ pub struct Caps {
     /// Keyboard/media class is change-driven; `true` when a keyboard is bound, as it reports only on
     /// a key change.
     pub kbd_change_driven: bool,
+    /// Game pad capabilities (all-zero when the clone has no pad).
+    pub pad: PadCaps,
 }
 
 impl Caps {
@@ -32,14 +34,21 @@ impl Caps {
         self.keyboard.n_keys > 0 || self.keyboard.has_consumer || self.keyboard.has_system
     }
 
+    /// Whether the clone has a game pad. A keyboard that also presents one has both, and its
+    /// [`DeviceInfo::kind`](crate::DeviceInfo::kind) stays keyboard.
+    pub fn has_pad(&self) -> bool {
+        self.pad.kind != PadKind::None
+    }
+
     /// Whether the clone is a composite (multi-HID-interface) device.
     pub fn is_composite(&self) -> bool {
         self.mouse.n_hid > 1
     }
 
-    /// `[what][n_buttons][axis_flags][n_hid][n_keys][kbd_flags][change_driven]` (§4.4).
+    /// `[what][n_buttons][axis_flags][n_hid][n_keys][kbd_flags][change_driven]`, the pad's 14 bytes, then
+    /// `[key_lights u64]` (§4.4).
     pub(crate) fn from_payload(p: &[u8]) -> Option<Caps> {
-        if p.len() < 7 {
+        if p.len() < RESP_CAPS_LEN {
             return None;
         }
         let axis = p[2];
@@ -61,9 +70,11 @@ impl Caps {
                 has_consumer: kf & KBC_CONSUMER != 0,
                 has_system: kf & KBC_SYSTEM != 0,
                 has_report_id: kf & KBC_REPORT_ID != 0,
+                lights: u64::from_le_bytes(p[21..29].try_into().ok()?),
             },
             mouse_change_driven: cd & CAPS_CD_MOUSE != 0,
             kbd_change_driven: cd & CAPS_CD_KBD != 0,
+            pad: PadCaps::from_payload(&p[7..])?,
         })
     }
 }

@@ -19,11 +19,12 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use medius::{
-        Action, Axis, BearingMode, Blanket, Button, CatchClass, CatchFilter, Class, ClipAction,
-        ClipBuilder, ClipFrame, ClipPacketTrigger, ClipState, ClipTrigger, Device, Direction, Edge,
-        EmitPace, Input, Key, LedMode, LedTarget, MediaKey, Patch, PatchSection, RebootTarget,
-        RenderMode, RewriteAction, RewriteClass, RewriteRule, Setup, Timeline, TrafficClass,
-        TransferStage, TransferStatus, Transform, TransformOp,
+        Action, Axis, BearingMode, Blanket, BusEventKind, Button, CatchClass, CatchFilter, Class,
+        ClipAction, ClipBuilder, ClipFrame, ClipPacketTrigger, ClipState, ClipTrigger, Device,
+        Direction, Edge, EmitPace, Input, Key, KeyLight, LedMode, LedTarget, MediaKey, PadAxis,
+        PadMotor, PadStick, Patch, PatchSection, RebootTarget, RenderMode, RewriteAction,
+        RewriteClass, RewriteRule, Setup, Timeline, TrafficClass, TransferStage, TransferStatus,
+        Transform, TransformOp,
     };
     use medius::{BEARING_WINDOW_DEFAULT, PROTO_VER};
 
@@ -478,8 +479,8 @@ mod linux {
         }
 
         {
-            // MOVE_RIDE wire round trip and NVS persistence (riding itself needs the rig). Leaves the
-            // default (off).
+            // MOVE_RIDE wire round trip and NVS persistence (riding itself needs a simulated mouse).
+            // Leaves the default (off).
             let dev = device.as_ref().unwrap();
             let want = Duration::from_millis(5);
             let set_ok = dev.set_movement_riding(Some(want)).is_ok();
@@ -554,8 +555,8 @@ mod linux {
         }
 
         {
-            // EMIT wire round trip and NVS persistence (pacing itself needs the rig). Restores LEARNED,
-            // the default.
+            // EMIT wire round trip and NVS persistence (pacing itself needs a simulated mouse). Restores
+            // LEARNED, the default.
             let dev = device.as_ref().unwrap();
             let set_ok = dev.set_emit_pace(EmitPace::Fixed(500), None).is_ok();
             std::thread::sleep(Duration::from_millis(60));
@@ -867,7 +868,7 @@ mod linux {
             check(
                 "scale: round trip + one-bit truncation",
                 s_ok && on,
-                format!("40%/130% kept, 50%/150% on a button truncated ok={s_ok} lock_on={on}"),
+                format!("40%/130% kept, 50%/150% on a button truncated: {locks:?} lock_on={on}"),
             );
             let _ = dev.reset();
         }
@@ -1120,7 +1121,7 @@ mod linux {
             // CATCH: subscribe, confirm CATCH_ON and the table via query_catch; RESET clears catch and
             // disconnects the host stream.
             //
-            // Input classes only: an idle mouse raises no input event, so "quiet while idle" holds,
+            // Input classes only: after the buttons' starting state an idle mouse raises no input event,
             // but HID_IN and EMIT fire on every report of a streaming device and would fail a working
             // box.
             let dev = device.as_ref().unwrap();
@@ -1131,10 +1132,15 @@ mod linux {
             std::thread::sleep(Duration::from_millis(100));
             let on = dev.query_health().map(|h| h.catch_on).unwrap_or(false);
             let entries = dev.query_catch().map(|c| c.entries.len()).unwrap_or(0);
-            let idle_quiet = stream
-                .as_ref()
-                .map(|s| s.try_recv().is_none())
-                .unwrap_or(false);
+            let starts_then_quiet = stream.as_ref().is_ok_and(|s| {
+                matches!(
+                    s.try_recv(),
+                    Some(medius::CatchEvent::Usages(u))
+                        if u.class == Class::Button
+                            && u.direction == Direction::Both
+                            && u.clock == medius::ClockDomain::DeviceChip
+                ) && s.try_recv().is_none()
+            });
             let _ = dev.reset();
             std::thread::sleep(Duration::from_millis(100));
             let off = dev.query_health().map(|h| !h.catch_on).unwrap_or(false);
@@ -1150,9 +1156,9 @@ mod linux {
                 .unwrap_or(false);
             check(
                 "catch: subscribe + reset",
-                on && entries == 2 && idle_quiet && off && cleared && stream_ended,
+                on && entries == 2 && starts_then_quiet && off && cleared && stream_ended,
                 format!(
-                    "CATCH_ON={on} entries={entries} idle_quiet={idle_quiet}; reset->off={off} cleared={cleared} stream_ended={stream_ended}"
+                    "CATCH_ON={on} entries={entries} starts_then_quiet={starts_then_quiet}; reset->off={off} cleared={cleared} stream_ended={stream_ended}"
                 ),
             );
         }
@@ -1167,9 +1173,11 @@ mod linux {
             ]) {
                 let deadline = std::time::Instant::now() + Duration::from_secs(2);
                 while std::time::Instant::now() < deadline {
-                    // Both classes are host-chip stamped, so the monotonicity check compares one
-                    // domain.
-                    if let Some(ev) = stream.recv_timeout(Duration::from_millis(100)) {
+                    // The device chip stamps the starting state, so it's left out: the monotonicity
+                    // check compares one domain.
+                    if let Some(ev) = stream.recv_timeout(Duration::from_millis(100))
+                        && ev.clock() == medius::ClockDomain::HostChip
+                    {
                         stamps.push(ev.ts_us());
                     }
                 }
@@ -1312,6 +1320,7 @@ mod linux {
                             motions += 1;
                             consistent &= (dx, dy, dz, pan) != (0, 0, 0, 0);
                         }
+                        _ => {}
                     }
                 }
             }
@@ -1541,6 +1550,64 @@ mod linux {
         }
 
         {
+            // A pad move or an output counts as injection only on a control the clone has, so a clone
+            // without it is a check too: the box skips the frame.
+            let dev = device.as_ref().unwrap();
+            let caps = dev.caps();
+            let health = || dev.query_health();
+            let pad_attached = health().is_ok_and(|h| h.pad_attached);
+            let kbd_attached = health().is_ok_and(|h| h.kbd_attached);
+            let (has_stick, has_motor, has_light) =
+                caps.as_ref().map_or((false, false, false), |c| {
+                    (
+                        pad_attached && c.pad.has_axis(PadAxis::RightX),
+                        pad_attached && c.pad.has_output(PadMotor::Low),
+                        kbd_attached && c.keyboard.has_light(KeyLight::CapsLock),
+                    )
+                });
+            let active_after = |sent: medius::Result<()>| {
+                sent.and_then(|()| health())
+                    .map(|h| h.injection_active)
+                    .ok()
+            };
+            let moved = active_after(dev.move_stick(PadStick::Right, 4200, 0));
+            let handed_back = active_after(dev.move_stick(PadStick::Right, 0, 0));
+            check(
+                "game pad move",
+                caps.is_ok() && moved == Some(has_stick) && handed_back == Some(false),
+                format!(
+                    "caps={:?} attached={pad_attached} expected={has_stick} moved={moved:?} \
+                     handed_back={handed_back:?}",
+                    caps.as_ref().map(|c| c.pad)
+                ),
+            );
+            let motor = active_after(dev.output(PadMotor::Low, 0));
+            let motor_released = active_after(dev.release(PadMotor::Low));
+            let light = active_after(dev.output(KeyLight::CapsLock, true));
+            let light_released = active_after(dev.release(KeyLight::CapsLock));
+            check(
+                "outputs: motor and keyboard light",
+                motor == Some(has_motor)
+                    && light == Some(has_light)
+                    && motor_released == Some(false)
+                    && light_released == Some(false),
+                format!(
+                    "motor expected={has_motor} set={motor:?} released={motor_released:?}, \
+                     light expected={has_light} set={light:?} released={light_released:?}"
+                ),
+            );
+            let refused = dev.output(PadMotor::Low, true).is_err()
+                && dev.output(KeyLight::CapsLock, 1).is_err()
+                && dev.press(KeyLight::CapsLock).is_err();
+            let quiet = health().is_ok_and(|h| !h.injection_active);
+            check(
+                "outputs: refusals before the wire",
+                refused && quiet,
+                format!("refused={refused}, nothing in force={quiet}"),
+            );
+        }
+
+        {
             let dev = device.as_ref().unwrap();
             reset_motion(&acc);
             for _ in 0..50 {
@@ -1661,57 +1728,44 @@ mod linux {
             );
 
             // Trigger set and config readback (firing needs a native press, in the physical suite):
-            // bind two, read back, unbind, clear.
+            // bind one of each kind, read back, unbind, clear.
             let _ = clip.clear();
-            let bound_key = clip
-                .bind(ClipTrigger::new(Key::A, Edge::Press, ClipAction::Start))
-                .is_ok();
-            let bound_btn = clip
-                .bind(ClipTrigger::new(Button::SIDE1, Edge::Release, ClipAction::Stop).consume())
-                .is_ok();
+            let on_wheel =
+                |level| ClipTrigger::new(Axis::Wheel, Edge::Press, ClipAction::Toggle).past(level);
+            let triggers = [
+                ClipTrigger::new(Key::A, Edge::Press, ClipAction::Start),
+                ClipTrigger::new(Button::SIDE1, Edge::Release, ClipAction::Stop).consume(),
+                on_wheel(-1),
+                on_wheel(2).once_per_run(),
+                ClipTrigger::new(BusEventKind::Resume, Edge::Press, ClipAction::Restart),
+            ];
+            let bound = triggers.into_iter().all(|t| clip.bind(t).is_ok());
+            let holds =
+                |want: &[ClipTrigger]| dev.query_clip_triggers().is_ok_and(|got| got == want);
             let loop_set = clip.set_loop(true).is_ok();
             let ride_set = clip.set_ride(true).is_ok();
-            let cfg_ok = clip
-                .query_config()
-                .map(|c| {
-                    c.loop_
-                        && c.ride
-                        && c.triggers.len() == 2
-                        && c.triggers.iter().any(|t| {
-                            t.on == Key::A.into()
-                                && t.edge == Edge::Press
-                                && t.action == ClipAction::Start
-                        })
-                        && c.triggers
-                            .iter()
-                            .any(|t| t.action == ClipAction::Stop && t.consume)
-                })
-                .unwrap_or(false);
-            let unbound = clip.unbind(Key::A, Edge::Press).is_ok();
-            let after_unbind = clip
-                .query_config()
-                .map(|c| c.triggers.len() == 1)
-                .unwrap_or(false);
+            let cfg_ok = clip.query_config().is_ok_and(|c| c.loop_ && c.ride);
+            let read_back = holds(&triggers);
+            let unbound = clip.unbind(Key::A, Edge::Press).is_ok()
+                && clip.unbind_past(Axis::Wheel, Edge::Press, -1).is_ok();
+            let after_unbind = holds(&[triggers[1], triggers[3], triggers[4]]);
             let cleared = clip.clear_triggers().is_ok();
-            let no_triggers = clip
-                .query_config()
-                .map(|c| c.triggers.is_empty())
-                .unwrap_or(false);
+            let no_triggers = holds(&[]);
             let _ = clip.set_loop(false);
             let _ = clip.set_ride(false);
             check(
                 "clip trigger set + config readback",
-                bound_key
-                    && bound_btn
+                bound
                     && loop_set
                     && ride_set
                     && cfg_ok
+                    && read_back
                     && unbound
                     && after_unbind
                     && cleared
                     && no_triggers,
                 format!(
-                    "bound_key={bound_key} bound_btn={bound_btn} loop_set={loop_set} cfg_ok={cfg_ok} unbound={unbound} after_unbind={after_unbind} cleared={cleared} no_triggers={no_triggers}"
+                    "bound={bound} loop_set={loop_set} cfg_ok={cfg_ok} read_back={read_back} unbound={unbound} after_unbind={after_unbind} cleared={cleared} no_triggers={no_triggers}"
                 ),
             );
         }
@@ -2364,7 +2418,7 @@ mod linux {
             let tclear_ok = dev.clear_transforms().is_ok();
             let tcleared = matches!(dev.query_transforms(), Ok(t) if t.entries.is_empty());
             check(
-                "transforms: field transform",
+                "transforms: swap and clear",
                 tset_ok && tpresent && thealth_on && tclear_ok && tcleared,
                 format!(
                     "swap(X,Y) set={tset_ok}, present={tpresent}, health.transform_on={thealth_on}, \
@@ -2372,39 +2426,41 @@ mod linux {
                 ),
             );
 
-            // Remap and application order: two remaps writing one axis compose differently reversed,
-            // so readback order is state. The second sorts below the first by wire key, so a table
-            // held in key order would come back swapped.
-            let _ = dev.clear_transforms();
-            let ord_ok = dev.transform_remap(Axis::Wheel, Axis::Y).is_ok()
-                && dev.transform_remap(Axis::X, Axis::Y).is_ok();
-            let ord = dev.query_transforms();
-            let ord_right = matches!(&ord, Ok(t) if t.entries.len() == 2
-                && t.entries[0] == Transform::remap(Axis::Wheel, Axis::Y)
-                && t.entries[1] == Transform::remap(Axis::X, Axis::Y));
-            // An overwrite keeps its row: same key, new op, still first.
-            let ow_ok = dev.transform_swap(Axis::Wheel, Axis::Y).is_ok();
-            let ow_right = matches!(dev.query_transforms(), Ok(t) if t.entries.len() == 2
-                && t.entries[0] == Transform::swap(Axis::Wheel, Axis::Y));
+            // Each side of 0 is one entry, and an overwrite takes the new op, level and amount.
+            let wheel_up = Transform::remap(Axis::Wheel, Button::SIDE1).past(1);
+            let wheel_down = Transform::copy(Axis::Wheel, Button::SIDE1).past(-3);
+            let slow = Transform::copy(Axis::X, Axis::Y).scaled(-0.5);
+            let set = |all: &[Transform]| all.iter().all(|t| dev.transform(t).is_ok());
+            let holds = |want: &[Transform]| {
+                dev.query_transforms().is_ok_and(|t| {
+                    t.entries.len() == want.len() && want.iter().all(|w| t.entries.contains(w))
+                })
+            };
+            let three_ok =
+                set(&[wheel_up, wheel_down, slow]) && holds(&[wheel_up, wheel_down, slow]);
+            let over = [wheel_up.past(2), Transform::remap(Axis::X, Axis::Y)];
+            let over_ok = set(&over) && holds(&[over[0], over[1], wheel_down]);
+            let side_ok = dev.untransform(&wheel_down).is_ok() && holds(&over);
             let _ = dev.clear_transforms();
             check(
-                "transforms: swap, remap, apply order and overwrite in place",
-                ord_ok && ord_right && ow_ok && ow_right,
-                format!(
-                    "set={ord_ok}, readback in install order={ord_right}, overwrite={ow_ok}/{ow_right}"
-                ),
+                "transforms: levels, amounts, overwrite and one side removed",
+                three_ok && over_ok && side_ok,
+                format!("set={three_ok}, overwrite={over_ok}, one side removed={side_ok}"),
             );
 
-            // The crate's two pre-wire refusals; each must leave the table unchanged.
+            // The crate's pre-wire refusals; each must leave the table unchanged.
             let r_pair = dev
                 .transform(&Transform::new(TransformOp::Swap, Axis::X, Button::SIDE1))
                 .is_err();
             let r_self = dev.transform(&Transform::remap(Axis::X, Axis::X)).is_err();
+            let r_level = dev.transform_remap(Axis::Wheel, Button::SIDE1).is_err();
             let r_clean = matches!(dev.query_transforms(), Ok(t) if t.entries.is_empty());
             check(
                 "transforms: refusals before the wire",
-                r_pair && r_self && r_clean,
-                format!("pair={r_pair}, field-onto-itself={r_self}, table untouched={r_clean}"),
+                r_pair && r_self && r_level && r_clean,
+                format!(
+                    "pair={r_pair}, onto itself={r_self}, no level={r_level}, table untouched={r_clean}"
+                ),
             );
 
             let _ = dev.allow_imperfect_clones(false);
@@ -2590,7 +2646,7 @@ mod linux {
                         .unwrap_or(-1);
                     let config = clip.query_config().ok();
                     let retained = config.as_ref().is_some_and(|c| c.retain);
-                    let bound = config.as_ref().is_some_and(|c| c.triggers == [trigger]);
+                    let bound = dev.query_clip_triggers().is_ok_and(|t| t == [trigger]);
                     let lost = clip.lost();
                     let _ = clip.clear_triggers();
                     let _ = clip.clear();
@@ -2660,8 +2716,7 @@ mod linux {
         {
             // Erases the box's name, options and everything learned about every device seen, then
             // restarts it, so it runs only when named. It opens a separate handle (the crash-safe
-            // check took the suite's). medius-fw's tools/validate_factory_reset.py covers the
-            // behaviour.
+            // check took the suite's).
             if std::env::var("MEDIUS_HW_FACTORY_RESET").as_deref() == Ok("1") {
                 let reopened = match args.get(2) {
                     Some(p) => Device::open(p),

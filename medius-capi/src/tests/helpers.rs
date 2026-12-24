@@ -36,7 +36,11 @@ fn motion_constructors_select_the_right_arm() {
             dx: 100,
             dy: -50,
             wheel: 0,
-            pan: 0
+            pan: 0,
+            id: 0,
+            x: 0,
+            y: 0,
+            z: 0,
         }
     );
     assert_eq!(
@@ -46,7 +50,11 @@ fn motion_constructors_select_the_right_arm() {
             dx: 0,
             dy: 0,
             wheel: 3,
-            pan: 0
+            pan: 0,
+            id: 0,
+            x: 0,
+            y: 0,
+            z: 0,
         }
     );
     assert_eq!(
@@ -56,7 +64,11 @@ fn motion_constructors_select_the_right_arm() {
             dx: 0,
             dy: 0,
             wheel: 0,
-            pan: -4
+            pan: -4,
+            id: 0,
+            x: 0,
+            y: 0,
+            z: 0,
         }
     );
 }
@@ -256,12 +268,15 @@ fn caps_predicates() {
             has_consumer: 0,
             has_system: 0,
             has_report_id: 0,
+            lights: 0,
         },
         mouse_change_driven: 0,
         kbd_change_driven: 0,
+        pad: medius::PadCaps::default().into(),
     };
     assert!(medius_caps_has_mouse(mouse_only));
     assert!(!medius_caps_has_keyboard(mouse_only));
+    assert!(!medius_caps_has_pad(mouse_only));
     assert!(!medius_caps_is_composite(mouse_only));
 
     let composite_kbd = MediusCaps {
@@ -414,23 +429,34 @@ fn the_input_filter_constructors_mirror_the_rust_ones() {
         (MEDIUS_CATCH_CLASS_AXIS, MEDIUS_CATCH_ID_ANY)
     );
 
-    let mut four = [medius_catch_filter_everything(); 4];
-    unsafe { medius_catch_filter_all_input(four.as_mut_ptr()) };
-    let classes: Vec<u8> = four.iter().map(|f| f.class).collect();
+    let mut all = [medius_catch_filter_everything(); MEDIUS_ALL_INPUT_FILTERS];
+    let count = unsafe { medius_catch_filter_all_input(all.as_mut_ptr(), all.len()) };
+    assert_eq!(count, MEDIUS_ALL_INPUT_FILTERS);
+    let classes: Vec<u8> = all.iter().map(|f| f.class).collect();
     assert_eq!(
         classes,
         vec![
             MEDIUS_CATCH_CLASS_BTN,
             MEDIUS_CATCH_CLASS_KEY,
             MEDIUS_CATCH_CLASS_MEDIA,
-            MEDIUS_CATCH_CLASS_AXIS
+            MEDIUS_CATCH_CLASS_AXIS,
+            MEDIUS_CATCH_CLASS_PAD_BTN,
+            MEDIUS_CATCH_CLASS_PAD_AXIS,
+            MEDIUS_CATCH_CLASS_PAD_MOTION,
+            MEDIUS_CATCH_CLASS_PAD_TOUCH
         ]
     );
-    assert!(four.iter().all(|f| f.id == MEDIUS_CATCH_ID_ANY));
+    assert!(all.iter().all(|f| f.id == MEDIUS_CATCH_ID_ANY));
     // And match the Rust constructor, entry for entry.
-    for (c, r) in four.iter().zip(medius::CatchFilter::all_input()) {
+    for (c, r) in all.iter().zip(medius::CatchFilter::all_input()) {
         assert_eq!(crate::convert::catch_filter_from_c(*c).unwrap(), r);
     }
+
+    let untouched = medius_catch_filter_everything();
+    let mut short = [untouched; 3];
+    let count = unsafe { medius_catch_filter_all_input(short.as_mut_ptr(), 2) };
+    assert_eq!(count, MEDIUS_ALL_INPUT_FILTERS);
+    assert_eq!(short, [all[0], all[1], untouched]);
 }
 
 #[test]

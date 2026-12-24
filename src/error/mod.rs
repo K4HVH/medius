@@ -1,7 +1,7 @@
 //! Crate-wide error type.
 
 use crate::protocol::FrameError;
-use crate::types::CatchClass;
+use crate::types::{CatchClass, Class};
 
 /// Crate-wide error type.
 #[derive(thiserror::Error, Debug)]
@@ -39,10 +39,32 @@ pub enum Error {
     LockScaleRange { scale: i16, min: i16, max: i16 },
 
     #[error(
-        "lock scale {scale} reverses, but class {class} carries one bit with nothing to reverse; use \
-         0 to block or 100 to pass"
+        "lock scale {scale} reverses, but class {class} has nothing to reverse: only an axis with two \
+         signs has (a mouse axis, a stick or a motion axis); use 0 or more"
     )]
     LockScaleUsage { scale: i16, class: u8 },
+
+    #[error("{direction:?} names the negative side, which a {what} lacks; use Both or Positive")]
+    LockDirection {
+        direction: crate::types::Direction,
+        what: &'static str,
+    },
+
+    #[error("a {what} takes {takes}")]
+    OutputValue {
+        what: &'static str,
+        takes: &'static str,
+    },
+
+    #[error("{verb} doesn't take a {what}; use {instead}")]
+    UnsupportedControl {
+        what: &'static str,
+        verb: &'static str,
+        instead: &'static str,
+    },
+
+    #[error("a clip cannot auto-lock {what:?}; lock it with lock_all")]
+    AutolockBlanket { what: crate::types::Blanket },
 
     #[error("subscription needs {needed} catch entries; the box holds {limit}")]
     CatchTableFull { needed: usize, limit: usize },
@@ -94,9 +116,9 @@ pub enum Error {
     },
 
     #[error(
-        "{op:?} transform cannot address {src:?} → {dst:?}: swap takes two axes; remap takes \
-         axis→axis, button→button, button→key or button→media; neither takes one field as both \
-         ends. To weigh a field, use scale"
+        "{op:?} transform cannot take {src:?} to {dst:?}: it needs two different controls, each a \
+         switch, a mouse axis or a pad control with one number, and a swap needs two of one kind. To \
+         weigh a control, use scale"
     )]
     TransformOpFields {
         op: crate::types::TransformOp,
@@ -104,9 +126,12 @@ pub enum Error {
         dst: crate::types::LockTarget,
     },
 
+    #[error("a transform {reason}")]
+    TransformValue { reason: &'static str },
+
     #[error(
         "{limit} transforms already held for this device; remove one first. The count is host-side \
-         and can include an entry the box refused for naming a field the clone does not declare; \
+         and can include an entry the box refused for naming a control the clone does not declare; \
          query_transforms reports what the box has"
     )]
     TransformTableFull { limit: usize },
@@ -114,7 +139,7 @@ pub enum Error {
     #[error("{class:?} arrives decoded with no packet, so a capture on it does nothing")]
     CaptureNotApplicable { class: CatchClass },
 
-    #[error("{class:?} is traffic and cannot be decoded to an input edge; use catch_events")]
+    #[error("{class:?} is not input and cannot be decoded to an input event; use catch_events")]
     NotAnInputFilter { class: CatchClass },
 
     #[error(
@@ -123,12 +148,12 @@ pub enum Error {
     WildcardNotInput,
 
     #[error(
-        "{direction:?} is measured against the bearing at emit time, which a {what} is addressed \
-         before; use Both, Positive or Negative"
+        "{direction:?} is measured against the bearing, which a {what} doesn't have; use {takes}"
     )]
     RelativeDirection {
         direction: crate::types::Direction,
         what: &'static str,
+        takes: &'static str,
     },
 
     #[error(
@@ -164,6 +189,9 @@ pub enum Error {
     )]
     ClipFrameTooLong { len: usize },
 
+    #[error("a clip trigger {reason}")]
+    ClipTrigger { reason: &'static str },
+
     #[error("a clip packet trigger {reason}")]
     ClipPacketTrigger { reason: &'static str },
 
@@ -173,10 +201,12 @@ pub enum Error {
     )]
     ReservedId { class: CatchClass, id: u16 },
 
+    #[error("no {class:?} has the id {id}; use a {class:?} constant")]
+    UnknownId { class: Class, id: u16 },
+
     #[error(
-        "input subscription must cover both edges: without the release a fresh press looks like a \
-         chord, and without the opposite sign an axis never returns to rest. Drop the direction and \
-         match on Input::Press or the delta's sign"
+        "an input filter takes both edges of a usage and both signs of an axis. Drop its direction, \
+         then match on Input::Press or the value's sign"
     )]
     HalfEdgeInputFilter,
 

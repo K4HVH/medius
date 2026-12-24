@@ -132,9 +132,10 @@ fn route_frame(
             crate::trace::emit_device_log(&line);
             logs::push(logs_tx, logs_rx, line);
         }
-        FrameType::MotionEvent | FrameType::UsageEvent | FrameType::TrafficEvent => {
-            catch::deliver_event(events, frame.ty, &frame.payload)
-        }
+        FrameType::MotionEvent
+        | FrameType::UsageEvent
+        | FrameType::TrafficEvent
+        | FrameType::PadEvent => catch::deliver_event(events, frame.ty, &frame.payload),
         // One acknowledgement covers a window of DATA frames with a rolling SEQ, so the caller
         // matches on the op byte.
         FrameType::UpdateResp => {

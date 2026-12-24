@@ -5,11 +5,12 @@
 pub struct ImperfectStatus {
     /// Opt-in: the box may clone a device it can't clone faithfully.
     pub allowed: bool,
-    /// The attached device runs at high speed, has >6 HID interfaces, or has more IN endpoints live at
-    /// once than the box's 4 transmit FIFOs.
+    /// The attached device has >6 HID interfaces, or more IN endpoints live at once than the box's 4
+    /// transmit FIFOs.
     pub over_capacity: bool,
     /// The live clone is imperfect: an opted-in device the box can't clone faithfully, a forced
-    /// rate, or a served descriptor-patch set.
+    /// rate, or a served descriptor-patch set. Also set with nothing cloned, if the box refused the
+    /// attached device because it could only clone it imperfectly.
     pub clone_imperfect: bool,
 }
 

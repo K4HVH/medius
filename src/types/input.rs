@@ -1,13 +1,13 @@
 //! Decoded input edges: what [`Device::input_events`](crate::Device::input_events) yields.
 
-use crate::types::{Axis, ClockDomain, Direction, Usage};
+use crate::types::{Axis, ClockDomain, Direction, PadTouch, Touch, Usage};
 
 /// One thing the real device did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Input {
-    /// A button, key or media usage went down.
+    /// A button, key, media usage, pad button or pad finger went down.
     Press(Usage),
-    /// A button, key or media usage came up.
+    /// A button, key, media usage, pad button or pad finger came up.
     Release(Usage),
     /// A relative-motion report. Deltas are per report, not cumulative.
     Motion {
@@ -20,14 +20,47 @@ pub enum Input {
         /// AC Pan (horizontal-scroll) delta (right positive).
         pan: i16,
     },
+    /// A game pad's sticks and triggers, after one of them changed. An axis the pad lacks reads 0.
+    PadAxes {
+        /// Left stick X (right positive).
+        left_x: i16,
+        /// Left stick Y (down positive).
+        left_y: i16,
+        /// Right stick X (right positive).
+        right_x: i16,
+        /// Right stick Y (down positive).
+        right_y: i16,
+        /// Left trigger (0 at rest, 65535 fully pulled).
+        left_trigger: u16,
+        /// Right trigger (0 at rest, 65535 fully pulled).
+        right_trigger: u16,
+    },
+    /// A game pad's gyro, in thousandths of a degree a second, and accelerometer, in millionths of g.
+    PadMotion {
+        gyro_x: i32,
+        gyro_y: i32,
+        gyro_z: i32,
+        accel_x: i32,
+        accel_y: i32,
+        accel_z: i32,
+    },
+    /// A finger's contact or position on a game pad's touchpad.
+    PadTouch {
+        /// Which finger.
+        finger: PadTouch,
+        /// Whether the finger is on the pad.
+        down: bool,
+        /// Its position, or its last one once it lifts.
+        at: Touch,
+    },
 }
 
 impl Input {
-    /// Usage the edge is on; `None` for motion.
+    /// Usage the edge is on; `None` for anything else.
     pub fn usage(self) -> Option<Usage> {
         match self {
             Input::Press(u) | Input::Release(u) => Some(u),
-            Input::Motion { .. } => None,
+            _ => None,
         }
     }
 
@@ -41,16 +74,16 @@ impl Input {
         matches!(self, Input::Release(_))
     }
 
-    /// The edge as a [`Direction`]; [`Direction::Both`] for motion.
+    /// The edge as a [`Direction`]; [`Direction::Both`] for anything else.
     pub fn direction(self) -> Direction {
         match self {
             Input::Press(_) => Direction::PRESS,
             Input::Release(_) => Direction::RELEASE,
-            Input::Motion { .. } => Direction::Both,
+            _ => Direction::Both,
         }
     }
 
-    /// Axes a motion report moved, with their deltas; empty for an edge.
+    /// Axes a motion report moved, with their deltas; empty for anything else.
     pub fn axes(self) -> impl Iterator<Item = (Axis, i16)> + use<> {
         let d = match self {
             Input::Motion { dx, dy, dz, pan } => [
@@ -68,9 +101,10 @@ impl Input {
 /// One [`Input`] and when the real device produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InputEvent {
-    /// Report arrival stamp, in the stamping chip's microseconds.
+    /// When the report arrived, or the box sent the starting state, in the stamping chip's microseconds.
     pub ts_us: u32,
-    /// Which chip's clock stamped it; always [`ClockDomain::HostChip`] for native input.
+    /// [`ClockDomain::HostChip`], or [`ClockDomain::DeviceChip`] for what a starting state yields and the
+    /// releases on a bus reset or a configuration switch.
     pub clock: ClockDomain,
     /// What happened.
     pub input: Input,

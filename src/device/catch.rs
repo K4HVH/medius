@@ -5,10 +5,11 @@ use std::time::Duration;
 use crate::error::{Error, Result};
 use crate::link::Link;
 use crate::link::catch::{FilterSet, collapse};
-use crate::types::{CatchEvent, CatchFilter};
+use crate::types::{CatchClass, CatchEvent, CatchFilter, Class, Usage};
 
 use super::Device;
 use super::closer::{Close, StreamCloser};
+use super::inject::validate_usage;
 
 /// Live stream of [`CatchEvent`]s from the box (`CATCH`, §3.9).
 ///
@@ -66,7 +67,8 @@ impl EventStream {
         self.guard.closed.load(Ordering::Acquire)
     }
 
-    /// Block until the next event; `Disconnected` once the box disconnects or the stream is closed.
+    /// Block until the next event; `Disconnected` once a reset or a close ends the stream. A dropped
+    /// link leaves it open.
     pub fn recv(&self) -> Result<CatchEvent> {
         if self.closed() {
             return Err(Error::Disconnected);
@@ -84,8 +86,7 @@ impl EventStream {
 
     /// Block up to `timeout` for the next event; `None` on timeout or a closed channel.
     ///
-    /// A closed stream returns at once, so a poll loop that ignores [`Self::is_connected`] spins
-    /// once the box disconnects.
+    /// A closed stream returns at once, so a poll loop that ignores [`Self::is_connected`] spins.
     pub fn recv_timeout(&self, timeout: Duration) -> Option<CatchEvent> {
         if self.closed() {
             return None;
@@ -93,7 +94,7 @@ impl EventStream {
         self.rx.recv_timeout(timeout).ok()
     }
 
-    /// Blocking iterator, ending when the box disconnects or the stream is closed.
+    /// Blocking iterator, ending when a reset or a close ends the stream.
     pub fn iter(&self) -> impl Iterator<Item = CatchEvent> + '_ {
         std::iter::from_fn(|| self.recv().ok())
     }
@@ -140,7 +141,7 @@ impl EventStream {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// Whether the box still delivers to this stream.
+    /// Whether this stream is still open, a dropped link included.
     ///
     /// Separates the two meanings of `None` from [`Self::recv_timeout`] and [`Self::try_recv`]:
     /// "nothing yet" (wait longer) and "nothing ever again" (stop).
@@ -200,6 +201,7 @@ pub(crate) fn prepare(filters: impl IntoIterator<Item = CatchFilter>) -> Result<
         return Err(Error::RelativeDirection {
             direction: f.direction(),
             what: "catch subscription",
+            takes: "Both, Positive or Negative",
         });
     }
     if let Some(f) = wanted.iter().find(|f| !f.capture_is_meaningful()) {
@@ -207,15 +209,23 @@ pub(crate) fn prepare(filters: impl IntoIterator<Item = CatchFilter>) -> Result<
             class: f.class().expect("a meaningless capture names a class"),
         });
     }
+    for f in &wanted {
+        let class = match f.class() {
+            Some(CatchClass::PadButton) => Class::PadButton,
+            Some(CatchClass::PadTouch) => Class::PadTouch,
+            Some(CatchClass::KeyLight) => Class::KeyLight,
+            _ => continue,
+        };
+        if let Some(id) = f.id() {
+            validate_usage(Usage::new(class, id))?;
+        }
+    }
     // 0xFFFF is the every-id sentinel: an exact subscription to it would be sent as the class
     // blanket, a much wider stream than asked for, with no error.
-    if let Some((class, id)) = wanted.iter().find_map(|f| {
-        let (_, id) = f.wire();
-        (f.id() == Some(id)).then(|| (f.class(), id))
-    }) && id == crate::protocol::opcode::CATCH_ID_ANY
-    {
+    let id = crate::protocol::opcode::CATCH_ID_ANY;
+    if let Some(f) = wanted.iter().find(|f| f.id() == Some(id)) {
         return Err(Error::ReservedId {
-            class: class.expect("an exact id names a class"),
+            class: f.class().expect("an exact id names a class"),
             id,
         });
     }
@@ -242,7 +252,8 @@ impl Device {
     ///
     /// [`Error::EmptySubscription`] for no filters, [`Error::CaptureNotApplicable`] for a
     /// [`Capture`](crate::Capture) on an input class, [`Error::RelativeDirection`] for a filter
-    /// addressed [`With`](crate::Direction::With) or [`Against`](crate::Direction::Against), and
+    /// addressed [`With`](crate::Direction::With) or [`Against`](crate::Direction::Against),
+    /// [`Error::UnknownId`] for a pad button, finger or keyboard light with an id its class lacks, and
     /// [`Error::CatchTableFull`] when the union with every other subscription in this process
     /// exceeds the box's table.
     pub fn catch_events(
