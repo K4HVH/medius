@@ -435,9 +435,9 @@ pub const RESP_STATS_LEN: usize = 41;
 
 /// `PAD_EVENT` bytes ahead of the data: `[ts u32][clk u8][class u8][id u8]` (§4.19).
 pub const PAD_EVENT_HDR: usize = 7;
-/// `PAD_EVENT` motor `ms` value: the level lasts until the game changes it.
+/// `PAD_EVENT` motor `ms` value: the level lasts until the PC changes it.
 pub const PAD_MOTOR_MS_HELD: u16 = 65535;
-/// Bytes of a trigger effect as the game wrote it.
+/// Bytes of a trigger effect as the PC wrote it.
 pub const PAD_EFFECT_BYTES: usize = 11;
 
 /// `RATE` flag: estimator window full (same source as [`H_RATE_CONFIDENT`], §4.5).

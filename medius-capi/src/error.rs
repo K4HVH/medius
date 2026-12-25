@@ -30,7 +30,7 @@ pub enum MediusStatus {
     ErrEmptySubscription = 13,
     /// A non-zero `capture` on an input class, which carries no packet.
     ErrCaptureNotApplicable = 14,
-    /// A traffic class, a keyboard's lights or what the game sends a controller, passed to
+    /// A traffic class, a keyboard's lights or what the PC sends a controller, passed to
     /// `medius_device_input_events`, which decodes only input.
     ErrNotAnInputFilter = 15,
     /// The everything filter passed to `medius_device_input_events`; it covers traffic too.

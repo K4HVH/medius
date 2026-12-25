@@ -81,7 +81,7 @@ pub const MEDIUS_CATCH_CLASS_PAD_AXIS: u8 = 13;
 pub const MEDIUS_CATCH_CLASS_PAD_MOTION: u8 = 14;
 /// Fingers on a controller's touchpad, keyed by `MEDIUS_PAD_TOUCH_*`.
 pub const MEDIUS_CATCH_CLASS_PAD_TOUCH: u8 = 15;
-/// What the game sends a controller, keyed by `MEDIUS_PAD_OUTPUT_*`.
+/// What the PC sends a controller, keyed by `MEDIUS_PAD_OUTPUT_*`.
 pub const MEDIUS_CATCH_CLASS_PAD_OUTPUT: u8 = 16;
 /// A keyboard's lights, keyed by `MEDIUS_KEY_LIGHT_*`.
 pub const MEDIUS_CATCH_CLASS_KEY_LIGHT: u8 = 17;
@@ -93,7 +93,7 @@ pub const MEDIUS_CATCH_ID_ANY: u16 = 0xFFFF;
 /// How many filters `medius_catch_filter_all_input` writes.
 pub const MEDIUS_ALL_INPUT_FILTERS: usize = 8;
 
-/// `MediusPadOutputEvent::duration_ms` when a motor's level lasts until the game changes it.
+/// `MediusPadOutputEvent::duration_ms` when a motor's level lasts until the PC changes it.
 pub const MEDIUS_PAD_DURATION_NONE: u16 = 65535;
 
 /// `MediusClockEstimate::age_ms` when the box has no estimate yet.
@@ -314,7 +314,7 @@ pub enum MediusPadLight {
     Guide = 11,
 }
 
-/// Anything the game sends a controller; values are the wire ids.
+/// Anything the PC sends a controller; values are the wire ids.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusPadOutput {
@@ -374,7 +374,7 @@ pub enum MediusPadEffectKind {
     Weapon = 2,
     /// Vibration from `start` to `end`, at `hz`.
     Vibration = 3,
-    /// Any other effect the game set; read `raw`. `medius_device_output` refuses it.
+    /// Any other effect the PC set; read `raw`. `medius_device_output` refuses it.
     Other = 255,
 }
 
@@ -574,7 +574,7 @@ pub enum MediusCatchEventKind {
     PadMotion = 4,
     /// A finger on a controller's touchpad (`data.pad_touch`).
     PadTouch = 5,
-    /// An output the game set on a controller (`data.pad_output`).
+    /// An output the PC set on a controller (`data.pad_output`).
     PadOutput = 6,
 }
 
@@ -676,7 +676,7 @@ pub enum MediusLockTargetKind {
     PadMotion = 6,
     /// A motor's level, 0 to 65535; `id` is a `MEDIUS_PAD_MOTOR_*` value.
     PadMotor = 7,
-    /// The loudest audio sample the game sent a haptic, 0 to 32768; `id` is a
+    /// The loudest audio sample the PC sent a haptic, 0 to 32768; `id` is a
     /// `MEDIUS_PAD_HAPTIC_*` value.
     PadHaptic = 8,
     /// One axis of a finger's position, -32768 to 32767 from the touchpad's centre; `id` is a
@@ -733,7 +733,7 @@ pub enum MediusClipSourceKind {
     PadMotion = 3,
     /// One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value.
     PadTouchAxis = 4,
-    /// What the game sends a controller; `id` is a `MEDIUS_PAD_OUTPUT_*` value. Its number is a motor's
+    /// What the PC sends a controller; `id` is a `MEDIUS_PAD_OUTPUT_*` value. Its number is a motor's
     /// level, a haptic's loudest sample, an effect's strength, the brightest of a colour's red, green and
     /// blue, the player lights' mask, the mute light's mode or the guide light's brightness.
     PadOutput = 5,
@@ -1078,8 +1078,8 @@ pub struct MediusStats {
     pub wakeups: u16,
     pub reset_count: u16,
     pub config_count: u16,
-    /// Input-carrying frames the device chip could not take off the inter-chip link: each a mouse
-    /// report or injected delta never emitted. Should stay 0.
+    /// Frames from the host chip the device chip lost: input it could not take off the inter-chip link, or any frame
+    /// that came damaged. Should stay 0.
     pub link_rx_drops: u32,
     /// The same count for the host chip, relayed over the link.
     pub host_rx_drops: u32,
@@ -1466,9 +1466,9 @@ const _: () = {
 /// a value or motion. Between a value and motion, the way back takes the factor's inverse; between two values
 /// or two mouse axes, both ways take the factor.
 ///
-/// A trigger effect keeps the game's zones and type at the strength given, or is feedback over the whole pull
-/// where the game set none. A colour light keeps the game's colour at the brightness given, or is white where
-/// the game's is black. Nothing sets the audio a haptic plays, so one is only the source of a remap
+/// A trigger effect keeps the PC's zones and type at the strength given, or is feedback over the whole pull
+/// where the PC set none. A colour light keeps the PC's colour at the brightness given, or is white where
+/// the PC's is black. Nothing sets the audio a haptic plays, so one is only the source of a remap
 /// or copy.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1871,10 +1871,10 @@ pub struct MediusPadTouchEvent {
     pub y: u16,
 }
 
-/// Bytes of a trigger effect as the game wrote it (`MediusPadEffect::raw`).
+/// Bytes of a trigger effect as the PC wrote it (`MediusPadEffect::raw`).
 pub const MEDIUS_PAD_EFFECT_BYTES: usize = 11;
 
-/// A trigger effect the game set. A zone is a tenth of the trigger's travel, 0 to 9 from rest.
+/// A trigger effect the PC set. A zone is a tenth of the trigger's travel, 0 to 9 from rest.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusPadEffect {
@@ -1892,7 +1892,7 @@ pub struct MediusPadEffect {
     pub raw: [u8; MEDIUS_PAD_EFFECT_BYTES],
 }
 
-/// An output as the game set it on a controller, before a lock, a transform or `medius_device_output`
+/// An output as the PC set it on a controller, before a lock, a transform or `medius_device_output`
 /// changes it. A field `output` doesn't use reads 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

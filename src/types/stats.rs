@@ -21,8 +21,8 @@ pub struct Stats {
     pub reset_count: u16,
     /// `SET_CONFIGURATION` events (re-enumerations).
     pub config_count: u16,
-    /// Input-carrying frames the device chip could not take off the inter-chip link: each a mouse
-    /// report or injected delta never emitted. Should stay 0.
+    /// Frames from the host chip the device chip lost: input it could not take off the inter-chip link, or any frame
+    /// that came damaged. Should stay 0.
     pub link_rx_drops: u32,
     /// Same count for the host chip, relayed over the link.
     pub host_rx_drops: u32,

@@ -1118,7 +1118,7 @@ mod with_mock {
     }
 
     // `Positive` takes an event above 0 and the one that leaves, `Negative` the same below 0. A motor gives no
-    // starting state until the game sets it, so its first event is one.
+    // starting state until the PC sets it, so its first event is one.
     #[test]
     fn a_one_sided_stream_takes_its_side_and_the_event_that_leaves_it() {
         let (mock, dev) = open();

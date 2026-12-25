@@ -2,7 +2,7 @@
 //! ring, triggers and config, and ring/playback status.
 //!
 //! A firing trigger runs its clip verb on the box, with no host round trip. A [`ClipTrigger`] fires
-//! on a native control, an output the game sends a controller, a keyboard's light or a bus event; a
+//! on a native control, an output the PC sends a controller, a keyboard's light or a bus event; a
 //! [`ClipPacketTrigger`] on a packet crossing a traffic surface.
 
 use crate::protocol::opcode::{
@@ -92,7 +92,7 @@ impl ClipAction {
     }
 }
 
-/// What fires a [`ClipTrigger`]: a native control, an output the game sends a controller, a keyboard's light
+/// What fires a [`ClipTrigger`]: a native control, an output the PC sends a controller, a keyboard's light
 /// or a bus event. A packet fires a [`ClipPacketTrigger`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClipSource {
@@ -107,7 +107,7 @@ pub enum ClipSource {
     PadMotion(PadMotion),
     /// One axis of a finger's position.
     PadTouchAxis(PadTouchAxis),
-    /// What the game sends a controller: a motor's level, a haptic's loudest sample, an effect's strength,
+    /// What the PC sends a controller: a motor's level, a haptic's loudest sample, an effect's strength,
     /// a colour's brightest part, the player lights' mask, the mute light's mode or the guide light's
     /// brightness.
     PadOutput(PadOutput),
@@ -762,7 +762,7 @@ impl ClipFrame {
     }
 
     /// Release, like [`Device::release`](crate::Device::release): clear an injected press and leave a hold
-    /// on the real device intact, or give an output back to the game.
+    /// on the real device intact, or give an output back to the PC.
     pub fn release(mut self, target: impl Into<ReleaseTarget>) -> ClipFrame {
         match target.into() {
             ReleaseTarget::Usage(u) => self.edge(u, Action::SoftRelease),

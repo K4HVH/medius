@@ -309,7 +309,7 @@ class Device(Handle):
     def soft_release(self, target: Union[Usage, OutputTarget]):
         """Clear the injected press or lift the injected finger, leaving a hold on the real device
         intact. On a `PadMotor`, `PadTrigger`, `PadLight` or `KeyLight`, end an `output`: the device is
-        back to what the game set."""
+        back to what the PC set."""
         lib = _native.lib
         if _is_output(target):
             check(self._call(lib.medius_device_release_output, _output_target(target)))
@@ -341,13 +341,13 @@ class Device(Handle):
             device.output(PadLight.COLOUR, Rgb(255, 0, 0))
             device.output(PadTrigger.RIGHT, TriggerEffect.weapon(2, 5, 8))
             device.output(KeyLight.CAPS_LOCK, True)
-            device.soft_release(PadMotor.LOW)                      # back to what the game set
+            device.soft_release(PadMotor.LOW)                      # back to what the PC set
         """
         target, value = _output_target(target), _output_value(value)
         check(self._call(_native.lib.medius_device_output, target, value))
 
     def lock(self, target: LockTarget, direction: Direction):
-        """Block native input on a target: `scale` at 0."""
+        """Block a control: `scale` at 0."""
         direction = _enum(direction, Direction, "direction")
         check(
             self._call(_native.lib.medius_device_lock, _as_lock_target(target)._c, int(direction))
@@ -361,7 +361,7 @@ class Device(Handle):
         )
 
     def scale(self, target: LockTarget, direction: Direction, scale: int):
-        """Weigh native input on a target and direction. `target` is a `LockTarget`, or what one names:
+        """Weigh a control in one direction. `target` is a `LockTarget`, or what one names:
         a control enum's member or a `Usage`.
 
         `scale` is the percent kept in that direction: 0 blocks, 100 passes, more amplifies, up to
@@ -376,18 +376,19 @@ class Device(Handle):
         Mouse axis                       the counts in each native report
         Stick, trigger, motion or        its value
         finger axis
-        Motor, trigger effect or guide   the level or strength the game set
+        Motor, trigger effect or guide   the level or strength the PC set
         light
-        Haptic                           each audio sample the game sent
+        Haptic                           each audio sample the PC sent
         Colour light                     each of red, green and blue
-        Player lights, mute light        <100 turns them off, 100 or more leaves them as the game set
+        Player lights, mute light        <100 turns them off, 100 or more leaves them as the PC set
                                          them
         ===============================  ==============================================================
 
         The sign of the value picks the direction, so a `POSITIVE` of -100 on X turns rightward motion
         left and leaves leftward motion alone. A direction a value never has, such as `NEGATIVE` on a
         trigger, weighs nothing. `Direction.WITH` and `Direction.AGAINST` are measured against the
-        bearing, and weigh nothing until one is live (`set_bearing`).
+        bearing, and weigh nothing until one is live (`set_bearing`). An output and a finger's
+        position have no bearing.
 
         A value takes at most two scales, one for its fixed direction and one for its relative
         direction, and they multiply. `Direction.BOTH` writes the scale to the two fixed directions and
@@ -395,7 +396,7 @@ class Device(Handle):
 
             device.scale(Axis.X, Direction.AGAINST, 40)           # 40% of motion opposing the injection
             device.scale(PadAxis.RIGHT_X, Direction.AGAINST, 40)  # the same on a controller's stick
-            device.scale(PadMotor.LOW, Direction.BOTH, 50)        # the game's rumble at half strength
+            device.scale(PadMotor.LOW, Direction.BOTH, 50)        # the PC's rumble at half strength
 
         A scale past either limit raises `LockScaleRangeError`. A button, key, media usage, finger or
         keyboard light has no bearing and nothing to reverse: `Direction.WITH` or `Direction.AGAINST` on
@@ -893,7 +894,7 @@ class Device(Handle):
 
         A stream starts with the box's state (the starting state): a `UsageSnapshot` for each class it
         watches, its `direction` `Direction.BOTH`, and the current sticks, triggers, fingers and outputs
-        it watches, whatever direction the filters name. An output the game hasn't set gives nothing. For a class another stream already
+        it watches, whatever direction the filters name. An output the PC hasn't set gives nothing. For a class another stream already
         watches, the state is the class's last event, with that event's stamp. The state comes again
         after a reconnect or a session release, because the stream misses what changes during one.
         """
@@ -912,7 +913,7 @@ class Device(Handle):
 
         Every filter must name an input class and cover both edges of a usage or both signs of an
         axis; build them with `CatchFilter.watch*` or `CatchFilter.all_input()`. A traffic class, a
-        keyboard's lights, what the game sends a controller, `everything()`, or a filter narrowed to one edge
+        keyboard's lights, what the PC sends a controller, `everything()`, or a filter narrowed to one edge
         or sign is refused.
 
         What is held when the stream starts gives no press: a receive adds it to `InputStream.held`,

@@ -99,7 +99,7 @@ pub enum LockTarget {
     PadMotion(PadMotion),
     /// Motor: its level, 0 to 65535.
     PadMotor(PadMotor),
-    /// Haptic: the loudest audio sample the game sent it, 0 to 32768.
+    /// Haptic: the loudest audio sample the PC sent it, 0 to 32768.
     PadHaptic(PadHaptic),
     /// Effect on a trigger: its strength, 0 to 8.
     PadEffect(PadTrigger),

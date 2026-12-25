@@ -103,16 +103,16 @@ pub struct PadTouchEvent {
 /// Controller output catch event, a `PAD_EVENT` frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PadOutputEvent {
-    /// When the game's write arrived, or the box sent the starting state, in the device chip's microseconds.
+    /// When the PC's write arrived, or the box sent the starting state, in the device chip's microseconds.
     pub ts_us: u32,
     /// Always [`ClockDomain::DeviceChip`].
     pub clock: ClockDomain,
-    /// What the game set, ahead of a lock, a transform or an output on it.
+    /// What the PC set, ahead of a lock, a transform or an output on it.
     pub value: PadOutputValue,
 }
 
 impl PadOutputEvent {
-    /// Which output the game set.
+    /// Which output the PC set.
     pub fn output(&self) -> PadOutput {
         self.value.output()
     }
@@ -127,7 +127,7 @@ pub enum PadOutputValue {
         motor: PadMotor,
         /// 0 to 65535, 65535 = full strength.
         level: u16,
-        /// How long the level lasts, up to 65.534 s; `None` = until the game changes it.
+        /// How long the level lasts, up to 65.534 s; `None` = until the PC changes it.
         duration: Option<Duration>,
     },
     /// Loudest audio sample since the event before.
@@ -219,7 +219,7 @@ impl PadEffectKind {
     }
 }
 
-/// Trigger effect the game set. A zone is a tenth of the trigger's travel, 0 to 9 from rest.
+/// Trigger effect the PC set. A zone is a tenth of the trigger's travel, 0 to 9 from rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PadEffect {
     /// Kind of effect.
@@ -232,7 +232,7 @@ pub struct PadEffect {
     pub strength: u8,
     /// Vibration frequency in Hz; 0 for any other kind.
     pub hz: u8,
-    /// The effect as the game wrote it: a mode byte and ten parameters.
+    /// The effect as the PC wrote it: a mode byte and ten parameters.
     pub raw: [u8; PAD_EFFECT_BYTES],
 }
 

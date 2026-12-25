@@ -714,9 +714,9 @@ class Transform:
     ends at a value or motion. Between a value and motion, the way back takes the factor's inverse;
     between two values or two mouse axes, both ways take the factor.
 
-    A trigger effect keeps the game's zones and type at the strength given, or is feedback over the
-    whole pull where the game set none. A colour light keeps the game's colour at the brightness given,
-    or is white where the game's is black. Nothing sets the audio a haptic plays, so one is
+    A trigger effect keeps the PC's zones and type at the strength given, or is feedback over the
+    whole pull where the PC set none. A colour light keeps the PC's colour at the brightness given,
+    or is white where the PC's is black. Nothing sets the audio a haptic plays, so one is
     only the source of a remap or copy.
 
     `source` and `dest` are a `LockTarget`, or what one names: a control enum's member or a `Usage`.
@@ -1000,7 +1000,7 @@ class PadTouchEvent:
 
 @dataclass
 class PadEffect:
-    """A trigger effect the game set. A zone is a tenth of the trigger's travel, 0 to 9 from rest."""
+    """A trigger effect the PC set. A zone is a tenth of the trigger's travel, 0 to 9 from rest."""
 
     kind: PadEffectKind
     #: First zone of the effect.
@@ -1011,14 +1011,14 @@ class PadEffect:
     strength: int = 0
     #: Vibration frequency in Hz; 0 for any other kind.
     hz: int = 0
-    #: The effect as the game wrote it: a mode byte and ten parameters.
+    #: The effect as the PC wrote it: a mode byte and ten parameters.
     raw: bytes = bytes(_native.MEDIUS_PAD_EFFECT_BYTES)
 
 
 @dataclass(frozen=True)
 class TriggerEffect:
     """A trigger effect to set with `Device.output`. Build with `off`, `feedback`, `weapon` or
-    `vibration`; `PadEffect` is one the game set.
+    `vibration`; `PadEffect` is one the PC set.
 
     A zone is a tenth of the trigger's travel, 0 to 9 from rest. `strength` is 1 to 8.
     """
@@ -1102,7 +1102,7 @@ def _output_value(value) -> "_native.MediusOutputValue":
 
 @dataclass
 class PadOutputEvent:
-    """An output as the game set it on a controller, before a lock, a transform or `Device.output` changes
+    """An output as the PC set it on a controller, before a lock, a transform or `Device.output` changes
     it."""
 
     output: PadOutput
@@ -1110,7 +1110,7 @@ class PadOutputEvent:
     #: 32768), the player lights (one bit a light), the mute light (0 off, 1 on, 2 pulsing), or the
     #: guide light's brightness; 0 for any other output.
     level: int = 0
-    #: How long a motor's level lasts; `None` until the game changes it, and for any other output.
+    #: How long a motor's level lasts; `None` until the PC changes it, and for any other output.
     duration_ms: Optional[int] = None
     #: The colour of `LIGHT_COLOUR`; `None` for any other output.
     colour: Optional[Rgb] = None
@@ -1486,7 +1486,7 @@ class LockTarget:
 
     @classmethod
     def pad_output(cls, output) -> "LockTarget":
-        """What the game sends a controller, from a `PadOutput`."""
+        """What the PC sends a controller, from a `PadOutput`."""
         output = _pad_output(output)
         if output <= PadOutput.MOTOR_RIGHT_TRIGGER:
             return cls.pad_motor(int(output))
@@ -1596,7 +1596,7 @@ class ClipSource:
 
     @classmethod
     def pad_output(cls, output: Union[PadOutput, PadMotor, PadHaptic, PadLight]) -> "ClipSource":
-        """What the game sends a controller: a motor's level, a haptic's loudest sample, an effect's
+        """What the PC sends a controller: a motor's level, a haptic's loudest sample, an effect's
         strength, the brightest of a colour's red, green and blue, the player lights' mask, the mute
         light's mode or the guide light's brightness."""
         return cls(_native.lib.medius_clip_source_pad_output(_pad_output(output)))
@@ -1666,7 +1666,7 @@ class CatchFilter:
 
         CatchFilter.watch(PadTouch.FIRST)             # one finger: contact and position
         CatchFilter.watch_pad_axes()                  # sticks and triggers
-        CatchFilter.watch_pad_output(PadMotor.LOW)    # what the game sends one motor
+        CatchFilter.watch_pad_output(PadMotor.LOW)    # what the PC sends one motor
         CatchFilter.watch(KeyLight.CAPS_LOCK)         # one of a keyboard's lights
 
         CatchFilter.traffic_class(TrafficClass.HID_IN)
@@ -1734,12 +1734,12 @@ class CatchFilter:
     def watch_pad_output(
         cls, output: Union[PadOutput, PadMotor, PadHaptic, PadLight]
     ) -> "CatchFilter":
-        """One thing the game sends a controller: a motor, haptic, trigger effect or light."""
+        """One thing the PC sends a controller: a motor, haptic, trigger effect or light."""
         return cls(_native.lib.medius_catch_filter_watch_pad_output(int(_pad_output(output))))
 
     @classmethod
     def watch_pad_outputs(cls) -> "CatchFilter":
-        """Everything the game sends a controller."""
+        """Everything the PC sends a controller."""
         return cls(_native.lib.medius_catch_filter_watch_pad_outputs())
 
     @classmethod

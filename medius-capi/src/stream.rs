@@ -21,7 +21,7 @@ pub struct MediusLogStream {
 ///
 /// A stream starts with the box's state (the starting state): a held-usage snapshot for each class it
 /// watches, its `direction` `MEDIUS_DIRECTION_BOTH`, and the current sticks, triggers, fingers and outputs
-/// it watches, whatever direction the filters name. An output the game hasn't set gives nothing. For a class another stream already watches, the
+/// it watches, whatever direction the filters name. An output the PC hasn't set gives nothing. For a class another stream already watches, the
 /// state is the class's last event, with that event's stamp. The state comes again after a reconnect or a
 /// session release, because the stream misses what changes during one.
 #[unsafe(no_mangle)]
@@ -236,7 +236,7 @@ pub struct MediusInputStream {
 ///
 /// Every filter must name an input class and cover both edges of a usage or both signs of an axis; build them
 /// with `medius_catch_filter_watch*` or `medius_catch_filter_all_input`. A traffic class, a keyboard's
-/// lights, what the game sends a controller, the everything filter, or a filter narrowed to one edge or sign
+/// lights, what the PC sends a controller, the everything filter, or a filter narrowed to one edge or sign
 /// is refused.
 ///
 /// # Safety

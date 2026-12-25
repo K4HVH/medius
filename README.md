@@ -7,7 +7,7 @@
 [![Discord](https://img.shields.io/badge/discord-medius-5865F2?logo=discord&logoColor=white)](https://discord.gg/ArRqcA84pB)
 
 The Rust library for [Medius](https://medius.k4tech.net), replacement firmware for the MAKCU box. It drives a box
-over its USB-serial control port: inject mouse, keyboard, media and controller input, lock or scale native input, catch
+over its USB-serial control port: inject mouse, keyboard, media and controller input, lock or scale any control, catch
 the traffic through the box, play clips and update the firmware.
 
 [Install Medius](https://medius.k4tech.net/dashboard/setup) · [Dashboard](https://medius.k4tech.net/dashboard) ·

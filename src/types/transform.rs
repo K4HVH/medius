@@ -42,7 +42,7 @@ impl TransformOp {
     /// Whether this op takes `source` and `dest`: two different controls, with a haptic only as
     /// the source of a remap or copy.
     pub fn admits(self, source: LockTarget, dest: LockTarget) -> bool {
-        // A haptic plays the game's audio, and nothing sets an audio stream.
+        // A haptic plays the PC's audio, and nothing sets an audio stream.
         let set = |t| !matches!(t, LockTarget::PadHaptic(_));
         source != dest && set(dest) && (self != TransformOp::Swap || set(source))
     }
@@ -77,9 +77,9 @@ pub struct TransformKey {
 /// ends at a value or motion. Between a value and motion, the way back takes the factor's inverse; between
 /// two values or two mouse axes, both ways take the factor.
 ///
-/// A trigger effect keeps the game's zones and type at the strength given, or is feedback over the whole
-/// pull where the game set none. A colour light keeps the game's colour at the brightness given, or is
-/// white where the game's is black. Nothing sets the audio a haptic plays, so one is only the
+/// A trigger effect keeps the PC's zones and type at the strength given, or is feedback over the whole
+/// pull where the PC set none. A colour light keeps the PC's colour at the brightness given, or is
+/// white where the PC's is black. Nothing sets the audio a haptic plays, so one is only the
 /// source of a remap or copy.
 ///
 /// ```

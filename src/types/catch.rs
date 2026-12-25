@@ -59,7 +59,7 @@ pub enum CatchClass {
     /// Finger on a controller's touchpad, its contact and its position; `id` is a
     /// [`PadTouch`](crate::PadTouch).
     PadTouch = CLS_PAD_TOUCH,
-    /// Anything the game sends the controller; `id` is a [`PadOutput`].
+    /// Anything the PC sends the controller; `id` is a [`PadOutput`].
     PadOutput = CLS_PAD_OUT,
     /// Light on a keyboard, which the PC turns on and off; `id` is its LED usage.
     KeyLight = CLS_KEY_LIGHT,
@@ -291,7 +291,7 @@ pub(crate) struct FilterKey {
 ///
 /// CatchFilter::watch(PadTouch::First);           // one finger: contact and position
 /// CatchFilter::watch_pad_axes();                 // sticks and triggers
-/// CatchFilter::watch_pad_output(PadMotor::Low);  // what the game sends one motor
+/// CatchFilter::watch_pad_output(PadMotor::Low);  // what the PC sends one motor
 ///
 /// CatchFilter::traffic_class(TrafficClass::HidIn);
 /// CatchFilter::traffic(TrafficClass::VendorBulk, 3).with_capture(Capture::First(16));
@@ -352,12 +352,12 @@ impl CatchFilter {
         CatchFilter::blanket(CatchClass::PadMotion)
     }
 
-    /// One thing the game sends a controller: a motor, haptic, trigger effect or light.
+    /// One thing the PC sends a controller: a motor, haptic, trigger effect or light.
     pub fn watch_pad_output(output: impl Into<PadOutput>) -> CatchFilter {
         CatchFilter::exact(CatchClass::PadOutput, output.into().as_u16())
     }
 
-    /// Everything the game sends a controller.
+    /// Everything the PC sends a controller.
     pub fn watch_pad_outputs() -> CatchFilter {
         CatchFilter::blanket(CatchClass::PadOutput)
     }

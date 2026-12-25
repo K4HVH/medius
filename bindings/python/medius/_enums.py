@@ -286,7 +286,7 @@ class KeyLight(IntEnum):
 
 
 class PadOutput(IntEnum):
-    """Anything the game sends a controller."""
+    """Anything the PC sends a controller."""
 
     #: The heavy motor.
     MOTOR_LOW = 0
@@ -342,7 +342,7 @@ class PadEffectKind(IntEnum):
     WEAPON = 2
     #: Vibration from `start` to `end`, at `hz`.
     VIBRATION = 3
-    #: Any other effect the game set; read `PadEffect.raw`. `Device.output` refuses it.
+    #: Any other effect the PC set; read `PadEffect.raw`. `Device.output` refuses it.
     OTHER = 255
 
 
@@ -560,7 +560,7 @@ class LockTargetKind(IntEnum):
     PAD_MOTION = 6
     #: A motor's level, 0 to 65535.
     PAD_MOTOR = 7
-    #: The loudest audio sample the game sent a haptic, 0 to 32768.
+    #: The loudest audio sample the PC sent a haptic, 0 to 32768.
     PAD_HAPTIC = 8
     #: One axis of a finger's position, -32768 to 32767 from the touchpad's centre.
     PAD_TOUCH_AXIS = 9
@@ -634,7 +634,7 @@ class CatchClass(IntEnum):
     PAD_MOTION = 14
     #: Finger on a controller's touchpad, its contact and its position; `id` is a `PadTouch`.
     PAD_TOUCH = 15
-    #: Anything the game sends the controller; `id` is a `PadOutput`.
+    #: Anything the PC sends the controller; `id` is a `PadOutput`.
     PAD_OUTPUT = 16
     #: A keyboard's light, where held means lit; `id` is a `KeyLight`.
     KEY_LIGHT = 17

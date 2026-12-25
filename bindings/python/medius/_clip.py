@@ -107,7 +107,7 @@ class ClipBuilder(Handle):
 
     def release(self, target: Union[Usage, OutputTarget]) -> "ClipBuilder":
         """A frame soft-releasing a usage (a hold on the real device stays), or giving an output back
-        to the game, as `Device.soft_release` does."""
+        to the PC, as `Device.soft_release` does."""
         lib = _native.lib
         if _is_output(target):
             check(self._call(lib.medius_clip_builder_release_output, _output_target(target)))
@@ -162,7 +162,7 @@ class ClipBuilder(Handle):
 
     def output(self, target: OutputTarget, value: OutputValue) -> "ClipBuilder":
         """A frame setting an output, as `Device.output` does. When the clip ends or stops, the output
-        goes back to what `Device.output` last set, or to the game's value. `ClipHandle.append` checks
+        goes back to what `Device.output` last set, or to the PC's value. `ClipHandle.append` checks
         that the target takes the value."""
         target, value = _output_target(target), _output_value(value)
         check(self._call(_native.lib.medius_clip_builder_output, target, value))
@@ -199,7 +199,7 @@ class ClipBuilder(Handle):
         deltas, `(Usage, Action)` edges, `(ep, direction, bytes)` raw reports, `(ep, setup)` or
         `(ep, setup, out_bytes)` transfers, controller `moves` (`Motion.stick` and the rest, see
         `move_stick`) and `(target, value)` outputs (see `output`), whose value `None` gives the output
-        back to the game."""
+        back to the PC."""
         lib = _native.lib
         frame = lib.medius_clip_frame_new()
         if not frame:
@@ -245,7 +245,7 @@ class ClipHandle(Handle):
     session.
 
     A trigger runs a clip verb on the box with no host round trip. There are two kinds. A
-    `ClipTrigger` (`bind`) fires on a native control, what the game sends a controller, a keyboard's light or
+    `ClipTrigger` (`bind`) fires on a native control, what the PC sends a controller, a keyboard's light or
     a bus event; `Device.query_clip_triggers` reads them back. A `ClipPacketTrigger` (`bind_packet`)
     fires on a packet crossing a traffic surface; `query_config` reads them back. `clear_triggers`
     removes both.

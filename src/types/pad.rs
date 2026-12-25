@@ -227,7 +227,7 @@ pad_ids! {
 }
 
 pad_ids! {
-    /// Anything the game sends a controller.
+    /// Anything the PC sends a controller.
     PadOutput {
         /// The heavy motor.
         MotorLow = 0,

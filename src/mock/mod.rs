@@ -135,7 +135,7 @@ struct State {
     unsolicited: Vec<u8>,
 }
 
-// What each push last said the real device holds or the game set: a new catch entry starts from it.
+// What each push last said the real device holds or the PC set: a new catch entry starts from it.
 #[derive(Debug, Default)]
 struct Native {
     usages: HashMap<Class, Vec<Usage>>,
@@ -3047,7 +3047,7 @@ impl MockBox {
         self.push_pad(seq, &pad_touch_payload(&event));
     }
 
-    /// Push a `PAD_EVENT` with an output the game set; surfaces as
+    /// Push a `PAD_EVENT` with an output the PC set; surfaces as
     /// [`CatchEvent::PadOutput`](crate::CatchEvent).
     pub fn push_pad_output(&self, seq: u8, event: PadOutputEvent) {
         let id = event.output().as_u16();

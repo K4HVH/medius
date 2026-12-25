@@ -72,15 +72,16 @@ impl Device {
     /// | button, key, media usage, finger or keyboard light | one edge: `Positive` going down or lit, `Negative` coming up or going dark. <100 blocks it, 100 or more passes it |
     /// | mouse axis | the counts in each native report |
     /// | stick, trigger, motion or finger axis | its value |
-    /// | motor, trigger effect or guide light | the level or strength the game set |
-    /// | haptic | each audio sample the game sent |
+    /// | motor, trigger effect or guide light | the level or strength the PC set |
+    /// | haptic | each audio sample the PC sent |
     /// | colour light | each of red, green and blue |
-    /// | player lights, mute light | <100 turns them off, 100 or more leaves them as the game set them |
+    /// | player lights, mute light | <100 turns them off, 100 or more leaves them as the PC set them |
     ///
     /// The sign of the value picks the direction, so a `Positive` of `-100` on X turns rightward motion
     /// left and leaves leftward motion alone. A direction a value never has, such as `Negative` on a
     /// trigger, weighs nothing. [`Direction::With`] and [`Direction::Against`] are measured against the
-    /// bearing, and weigh nothing until one is live; see [`set_bearing`](Self::set_bearing).
+    /// bearing, and weigh nothing until one is live; see [`set_bearing`](Self::set_bearing). An output and a
+    /// finger's position have no bearing.
     ///
     /// A value takes at most two scales, one for its fixed direction and one for its relative direction,
     /// and they multiply: with a rightward bearing, a `Negative` of 50 and an `Against` of 40 put leftward
@@ -94,7 +95,7 @@ impl Device {
     /// device.scale(Axis::X, Direction::Against, 40)?;   // 40% of native motion opposing the injection
     /// device.scale(Axis::X, Direction::With, 130)?;     // 130% of native motion along it
     /// device.scale(PadAxis::RightX, Direction::Against, 40)?; // the same on a controller's right stick
-    /// device.scale(PadMotor::Low, Direction::Both, 50)?;      // the game's rumble at half strength
+    /// device.scale(PadMotor::Low, Direction::Both, 50)?;      // the PC's rumble at half strength
     /// # Ok(()) }
     /// ```
     ///

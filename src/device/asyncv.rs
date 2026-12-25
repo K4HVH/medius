@@ -228,7 +228,7 @@ impl AsyncDevice {
         self.dev().led(target, mode, level)
     }
 
-    /// `LOCK`: weigh native input on a target; see [`Device::scale`].
+    /// `LOCK`: weigh a control; see [`Device::scale`].
     pub fn scale(
         &self,
         target: impl Into<LockTarget>,

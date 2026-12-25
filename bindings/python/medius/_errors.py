@@ -84,7 +84,7 @@ class CaptureNotApplicableError(MediusError):
 
 
 class NotAnInputFilterError(MediusError):
-    """A traffic class, a keyboard's lights or what the game sends a controller, passed to `input_events`,
+    """A traffic class, a keyboard's lights or what the PC sends a controller, passed to `input_events`,
     which decodes only input."""
 
 

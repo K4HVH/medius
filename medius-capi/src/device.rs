@@ -603,7 +603,7 @@ pub unsafe extern "C" fn medius_device_output(
     with_device(dev, |d| d.output(target, value))
 }
 
-/// End a `medius_device_output`: the device is back to what the game set.
+/// End a `medius_device_output`: the device is back to what the PC set.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_release_output(
     dev: *mut MediusDevice,
@@ -657,9 +657,9 @@ fn with_blanket(
     })
 }
 
-/// Weigh native input on a target and direction; `scale` is the percent of the native value kept. A button,
+/// Weigh a control in one direction; `scale` is the percent of its native value kept. A button,
 /// key, finger or keyboard light is blocked under 100 and passes at 100 or more, and a media usage is weighed
-/// whole. On an output, the scale weighs what the game set: a motor's level, each sample of a
+/// whole. On an output, the scale weighs what the PC set: a motor's level, each sample of a
 /// haptic, an effect's strength, each of red, green and blue, or the guide light's brightness. The player
 /// and mute lights are off under 100.
 #[unsafe(no_mangle)]

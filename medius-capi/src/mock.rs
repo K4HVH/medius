@@ -576,7 +576,7 @@ pub unsafe extern "C" fn medius_mock_push_pad_touch(
     });
 }
 
-/// Push a PAD_EVENT of an output the game set as if the box sent it. `event.output` takes a
+/// Push a PAD_EVENT of an output the PC set as if the box sent it. `event.output` takes a
 /// `MEDIUS_PAD_OUTPUT_*` constant; any other value is ignored, as is a light's `level` above 255.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_push_pad_output(

@@ -262,7 +262,7 @@ pub unsafe extern "C" fn medius_clip_frame_move_finger(
 }
 
 /// Set an output from this frame on, as `medius_device_output` does. When the clip ends or stops, it goes
-/// back to what `medius_device_output` last set, or to the game's value. `medius_clip_append` checks the
+/// back to what `medius_device_output` last set, or to the PC's value. `medius_clip_append` checks the
 /// value, and refuses a frame with more than `MEDIUS_CLIP_OUTPUTS_MAX` outputs
 /// (`MEDIUS_STATUS_ERR_CLIP_FRAME_COUNT`).
 #[unsafe(no_mangle)]
@@ -281,7 +281,7 @@ pub unsafe extern "C" fn medius_clip_frame_output(
     with_frame(f, |cf| cf.output(target, value))
 }
 
-/// Give an output back to the game, as `medius_device_release_output` does.
+/// Give an output back to the PC, as `medius_device_release_output` does.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_frame_release_output(
     f: *mut MediusClipFrame,
@@ -548,7 +548,7 @@ pub unsafe extern "C" fn medius_clip_builder_output(
     })
 }
 
-/// A frame giving one output back to the game (see `medius_clip_frame_release_output`).
+/// A frame giving one output back to the PC (see `medius_clip_frame_release_output`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_builder_release_output(
     b: *mut MediusClipBuilder,

@@ -356,7 +356,7 @@ impl TrafficEvent {
 ///
 /// A stream starts with the box's state (the starting state): a snapshot for each class it watches, with
 /// [`Direction::Both`], and the current sticks, triggers, fingers and outputs it watches, whatever direction
-/// its filters name. A haptic gives nothing, and neither does an output the game hasn't set. For a class another stream already
+/// its filters name. A haptic gives nothing, and neither does an output the PC hasn't set. For a class another stream already
 /// watches, the state is the class's last event, with that event's stamp. After a reconnect or a session
 /// release the box sends the state again, since the stream missed what changed meanwhile.
 ///
@@ -378,7 +378,7 @@ pub enum CatchEvent {
     PadMotion(PadMotionEvent),
     /// A finger on a controller's touchpad: its contact and position.
     PadTouch(PadTouchEvent),
-    /// An output the game set on a controller.
+    /// An output the PC set on a controller.
     PadOutput(PadOutputEvent),
 }
 

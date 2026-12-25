@@ -33,7 +33,7 @@ impl Device {
 
     /// Soft-release: clear the injected press or lift the injected finger, leaving a hold on the real
     /// device intact. On a motor, trigger effect or light, end an [`output`](Self::output): the device
-    /// goes back to what the game set.
+    /// goes back to what the PC set.
     pub fn release(&self, target: impl Into<ReleaseTarget>) -> Result<()> {
         match target.into() {
             ReleaseTarget::Usage(u) => self.inject(u, Action::SoftRelease),
@@ -74,7 +74,7 @@ impl Device {
     /// device.output(PadLight::Colour, Rgb(255, 0, 0))?;
     /// device.output(PadTrigger::Right, TriggerEffect::weapon(2, 5, 8))?;
     /// device.output(KeyLight::CapsLock, true)?;
-    /// device.release(PadMotor::Low)?; // back to what the game set
+    /// device.release(PadMotor::Low)?; // back to what the PC set
     /// # Ok(()) }
     /// ```
     pub fn output(

@@ -503,7 +503,7 @@ pub extern "C" fn medius_clip_source_pad_touch_axis(axis: u8) -> MediusClipSourc
     control_source(MediusClipSourceKind::PadTouchAxis, axis.into())
 }
 
-/// A [`MediusClipSource`] for something the game sends a controller. `output` takes a `MEDIUS_PAD_OUTPUT_*`
+/// A [`MediusClipSource`] for something the PC sends a controller. `output` takes a `MEDIUS_PAD_OUTPUT_*`
 /// constant; an unnamed byte is carried through and refused by the call that takes the source.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_clip_source_pad_output(output: u8) -> MediusClipSource {
@@ -674,7 +674,7 @@ pub extern "C" fn medius_catch_filter_watch_pad_motions() -> MediusCatchFilter {
     blanket(MEDIUS_CATCH_CLASS_PAD_MOTION)
 }
 
-/// One thing the game sends a controller: a motor, haptic, trigger effect or light. `output` takes a
+/// One thing the PC sends a controller: a motor, haptic, trigger effect or light. `output` takes a
 /// `MEDIUS_PAD_OUTPUT_*` constant; any other byte yields a filter that subscribing refuses.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_catch_filter_watch_pad_output(output: u8) -> MediusCatchFilter {
@@ -684,7 +684,7 @@ pub extern "C" fn medius_catch_filter_watch_pad_output(output: u8) -> MediusCatc
     }
 }
 
-/// Everything the game sends a controller.
+/// Everything the PC sends a controller.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_catch_filter_watch_pad_outputs() -> MediusCatchFilter {
     blanket(MEDIUS_CATCH_CLASS_PAD_OUTPUT)
