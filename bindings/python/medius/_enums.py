@@ -64,15 +64,13 @@ class Status(IntEnum):
     ERR_TRANSFER_REPLY_INCOMPLETE = 37
     ERR_PORT_BUSY = 38
     ERR_TRANSFORM_VALUE = 39
-    ERR_LOCK_DIRECTION = 40
-    ERR_AUTOLOCK_BLANKET = 41
-    ERR_CLIP_TRIGGER = 42
+    ERR_CLIP_TRIGGER = 40
 
 
 class DeviceKind(IntEnum):
     """The cloned device's primary kind, from its descriptors, or from its first use where those
     can't decide between a mouse and a keyboard (UNKNOWN also with nothing cloned). A mouse or
-    keyboard that also presents a game pad keeps its kind; `Caps.has_pad` finds the pad."""
+    keyboard that also presents a controller keeps its kind; `Caps.has_pad` finds the controller."""
 
     UNKNOWN = 0
     KEYBOARD = 1
@@ -89,14 +87,14 @@ class Button(IntEnum):
 
 
 class PadButton(IntEnum):
-    """A game pad button.
+    """A controller button.
 
-    `SOUTH` to `MISC6` are the same buttons on every kind of pad the box knows the layout of. `N1`
-    to `N32` are the numbered buttons of a generic pad, whose descriptor doesn't say which one is A.
-    `PadCaps.has_button` says which the cloned pad has.
+    `SOUTH` to `MISC6` are the same buttons on every kind of controller the box knows the layout of. `N1`
+    to `N32` are the numbered buttons of a generic controller, whose descriptor doesn't say which one is A.
+    `PadCaps.has_button` says which the cloned controller has.
     """
 
-    #: A on an Xbox pad, cross on a PlayStation pad.
+    #: A on an Xbox controller, cross on a PlayStation controller.
     SOUTH = 0
     #: B, or circle.
     EAST = 1
@@ -120,7 +118,7 @@ class PadButton(IntEnum):
     DPAD_DOWN = 12
     DPAD_LEFT = 13
     DPAD_RIGHT = 14
-    #: Share on an Xbox Series pad, mute on a DualSense, capture on a Switch Pro.
+    #: Share on an Xbox Series controller, mute on a DualSense, capture on a Switch Pro.
     MISC1 = 15
     RIGHT_PADDLE1 = 16
     LEFT_PADDLE1 = 17
@@ -133,7 +131,7 @@ class PadButton(IntEnum):
     MISC4 = 23
     MISC5 = 24
     MISC6 = 25
-    #: Button 1 of a generic pad.
+    #: Button 1 of a generic controller.
     N1 = 32
     N2 = 33
     N3 = 34
@@ -165,12 +163,12 @@ class PadButton(IntEnum):
     N29 = 60
     N30 = 61
     N31 = 62
-    #: Button 32 of a generic pad.
+    #: Button 32 of a generic controller.
     N32 = 63
 
 
 class PadAxis(IntEnum):
-    """A stick axis or trigger of a game pad. Full stick is -32768 to 32767; full trigger is 0 to
+    """A stick axis or trigger of a controller. Full stick is -32768 to 32767; full trigger is 0 to
     65535."""
 
     #: Left stick X (right positive).
@@ -189,7 +187,7 @@ class PadAxis(IntEnum):
 
 class PadMotion(IntEnum):
     """A gyro axis, in thousandths of a degree a second, or an accelerometer axis, in millionths of
-    g. A pad lying flat reads about 1,000,000 on `ACCEL_Y`."""
+    g. A controller lying flat reads about 1,000,000 on `ACCEL_Y`."""
 
     GYRO_X = 0
     GYRO_Y = 1
@@ -200,7 +198,7 @@ class PadMotion(IntEnum):
 
 
 class PadTouch(IntEnum):
-    """A finger on a game pad's touchpad."""
+    """A finger on a controller's touchpad."""
 
     #: First finger, or a Steam Controller's left trackpad.
     FIRST = 0
@@ -209,7 +207,7 @@ class PadTouch(IntEnum):
 
 
 class PadMotor(IntEnum):
-    """A motor of a game pad. A level is 0 to 65535."""
+    """A motor of a controller. A level is 0 to 65535."""
 
     #: The heavy motor.
     LOW = 0
@@ -220,21 +218,21 @@ class PadMotor(IntEnum):
 
 
 class PadHaptic(IntEnum):
-    """A haptic actuator of a game pad, driven by audio samples."""
+    """A haptic of a controller, driven by audio samples."""
 
     LEFT = 4
     RIGHT = 5
 
 
 class PadStick(IntEnum):
-    """A stick of a game pad, both axes."""
+    """A stick of a controller, both axes."""
 
     LEFT = 0
     RIGHT = 1
 
 
 class PadTrigger(IntEnum):
-    """A trigger of a game pad: its pull in `Device.move_trigger`, the effect on it in
+    """A trigger of a controller: its pull in `Device.move_trigger`, the effect on it in
     `Device.output`."""
 
     LEFT = 0
@@ -252,7 +250,7 @@ class PadTouchAxis(IntEnum):
 
 
 class PadLight(IntEnum):
-    """A light on a game pad."""
+    """A light on a controller."""
 
     COLOUR = 8
     #: The player lights.
@@ -288,7 +286,7 @@ class KeyLight(IntEnum):
 
 
 class PadOutput(IntEnum):
-    """Anything the game sends a pad."""
+    """Anything the game sends a controller."""
 
     #: The heavy motor.
     MOTOR_LOW = 0
@@ -312,13 +310,13 @@ class PadOutput(IntEnum):
 
 
 class PadKind(IntEnum):
-    """The kind of game pad the clone presents."""
+    """The kind of controller the clone presents."""
 
-    #: No pad.
+    #: No controller.
     NONE = 0
-    #: Xbox One, Xbox Series and licensed pads.
+    #: Xbox One, Xbox Series and licensed controllers.
     GIP = 1
-    #: Xbox 360, and pads in that mode.
+    #: Xbox 360, and controllers in that mode.
     XINPUT = 2
     #: DualSense and DualSense Edge.
     DUAL_SENSE = 3
@@ -328,7 +326,7 @@ class PadKind(IntEnum):
     SWITCH_PRO = 5
     #: Steam Controller, 2015 and 2026.
     STEAM = 6
-    #: A HID Joystick or Game Pad, its buttons numbered `PadButton.N1` on. A kind this build doesn't
+    #: A HID joystick or controller, its buttons numbered `PadButton.N1` on. A kind this build doesn't
     #: know reads as this too, so check `PadCaps.has_button` before using numbered buttons.
     GENERIC = 7
 
@@ -355,14 +353,15 @@ class Action(IntEnum):
 
 
 class MoveTiming(IntEnum):
-    """Whether a delta obeys movement riding or bypasses it."""
+    """Whether a move obeys movement riding and spreading or bypasses them."""
 
     RIDE = 0
     NOW = 1
 
 
 class PendingMotion(IntEnum):
-    """What a move does to the motion already held for a ride."""
+    """What a move does to the motion already held for a ride. A move that flushes or discards skips
+    spreading."""
 
     KEEP = 0
     FLUSH = 1
@@ -382,7 +381,7 @@ class ClipState(IntEnum):
 CLIP_EDGES_MAX = 8
 #: Most raw reports per clip frame.
 CLIP_RAW_MAX = 8
-#: Most pad moves per clip frame.
+#: Most controller moves per clip frame.
 CLIP_MOVES_MAX = 16
 #: Most outputs per clip frame.
 CLIP_OUTPUTS_MAX = 16
@@ -484,9 +483,9 @@ class Direction(IntEnum):
     momentary usages and traffic. The class picks the reading.
 
     `WITH` and `AGAINST` name a sign relative to the bearing (the direction the box is injecting):
-    their sign follows the injection, not the axis. They take mouse axes, stick axes, triggers and
-    motion axes, and are inert until a bearing is live (`Device.set_bearing`). A pad control's bearing
-    is the sign of the value a move set.
+    their sign follows the injection, not the axis. They weigh nothing until a bearing is live
+    (`Device.set_bearing`), and a momentary usage, which has no bearing, doesn't take them. On
+    a controller the bearing is the sign of the value a move set.
     """
 
     BOTH = 0
@@ -517,7 +516,7 @@ class BearingMode(IntEnum):
     #: Each axis compares its sign against its bearing.
     PER_AXIS = 0
     #: Projects the native delta onto the injected XY vector. One relative scale governs both axes:
-    #: the lower of X's and Y's, which is also what reads back. Each stick of a pad does the same.
+    #: the lower of X's and Y's, which is also what reads back. Each stick of a controller does the same.
     VECTOR = 1
 
 
@@ -527,8 +526,8 @@ LOCK_SCALE_BLOCK = 0
 LOCK_SCALE_PASS = 100
 #: LOCK scale ceiling: 2.55x.
 LOCK_SCALE_MAX = 255
-#: LOCK scale floor. A negative scale weighs the native value and reverses what it keeps (-100
-#: inverts). Mouse axes, stick axes and motion axes only.
+#: LOCK scale floor. A negative scale reverses what it keeps: -100 inverts, -50 keeps half, reversed.
+#: A momentary usage has nothing to reverse, and takes 0 or more.
 LOCK_SCALE_MIN = -255
 #: Bearing window before any host sets one, in ms.
 BEARING_WINDOW_DEFAULT_MS = 20
@@ -545,36 +544,51 @@ class Axis(IntEnum):
 
 
 class LockTargetKind(IntEnum):
+    """What a `LockTarget` addresses, and the number it goes by."""
+
+    #: The X cursor axis, by its counts in one native report, as the three after it are.
     X = 0
     Y = 1
     WHEEL = 2
     PAN = 3
+    #: A button, key, media usage, controller button or finger, down or up, or a keyboard's light, lit
+    #: or dark.
     USAGE = 4
+    #: A stick axis, -32768 to 32767, or a trigger, 0 to 65535.
     PAD_AXIS = 5
+    #: A gyro or accelerometer axis.
     PAD_MOTION = 6
+    #: A motor's level, 0 to 65535.
     PAD_MOTOR = 7
+    #: The loudest audio sample the game sent a haptic, 0 to 32768.
     PAD_HAPTIC = 8
+    #: One axis of a finger's position, -32768 to 32767 from the touchpad's centre.
     PAD_TOUCH_AXIS = 9
+    #: A controller's light: the colour's brightest part, 0 to 255, the player lights' mask, the mute
+    #: light's mode, 0 to 2, or the guide light's brightness, 0 to 255.
     PAD_LIGHT = 10
+    #: The strength of a trigger's effect, 0 to 8.
+    PAD_EFFECT = 11
 
 
 class Blanket(IntEnum):
-    # ABI ordinals of the Rust MediusBlanket, not the CLIP_LOCK_* wire bits.
     AIM = 0
     WHEEL = 1
     BUTTONS = 2
     KEYS = 3
     MEDIA = 4
-    #: Every game pad button.
+    #: Every controller button.
     PAD_BUTTONS = 5
     #: Every stick axis and trigger.
     PAD_AXES = 6
-    #: Every gyro and accelerometer axis. A clip auto-locks these and `PAD_TOUCH` together.
+    #: Every gyro and accelerometer axis.
     PAD_MOTION = 7
-    #: Both fingers on a pad's touchpad. A clip auto-locks these and `PAD_MOTION` together.
+    #: Both fingers on a controller's touchpad, with their positions.
     PAD_TOUCH = 8
-    #: Every motor and both haptic actuators. A clip can't auto-lock these.
-    PAD_MOTORS = 9
+    #: Every motor, haptic, trigger effect and light on a controller.
+    PAD_OUTPUTS = 9
+    #: Every light on a keyboard.
+    KEY_LIGHTS = 10
 
 
 class LogLevel(IntEnum):
@@ -597,7 +611,7 @@ class CatchEventKind(IntEnum):
 
 class CatchClass(IntEnum):
     """What a `CatchFilter` addresses. 0-3 are a mouse's and a keyboard's LOCK and INJECT classes;
-    4-11 are byte-oriented traffic; 12-16 are a game pad's; 17 is a keyboard's lights."""
+    4-11 are byte-oriented traffic; 12-16 are a controller's; 17 is a keyboard's lights."""
 
     BUTTON = 0
     KEY = 1
@@ -611,16 +625,16 @@ class CatchClass(IntEnum):
     EMIT = 9
     BUS = 10
     CLIP_TRANSFER = 11
-    #: Game pad button; `id` is a `PadButton`.
+    #: Controller button; `id` is a `PadButton`.
     PAD_BUTTON = 12
-    #: Game pad stick axis or trigger; `id` is a `PadAxis`. An event carries all six.
+    #: Controller stick axis or trigger; `id` is a `PadAxis`. An event carries all six.
     PAD_AXIS = 13
-    #: Game pad gyro or accelerometer axis; `id` is a `PadMotion`. An event carries all six, on
+    #: Controller gyro or accelerometer axis; `id` is a `PadMotion`. An event carries all six, on
     #: every native report with motion.
     PAD_MOTION = 14
-    #: Finger on a game pad's touchpad, its contact and its position; `id` is a `PadTouch`.
+    #: Finger on a controller's touchpad, its contact and its position; `id` is a `PadTouch`.
     PAD_TOUCH = 15
-    #: Anything the game sends the pad; `id` is a `PadOutput`.
+    #: Anything the game sends the controller; `id` is a `PadOutput`.
     PAD_OUTPUT = 16
     #: A keyboard's light, where held means lit; `id` is a `KeyLight`.
     KEY_LIGHT = 17
@@ -665,7 +679,7 @@ class ClockDomain(IntEnum):
     #: The device-facing chip: every report the real device sent.
     HOST_CHIP = 0
     #: The PC-facing chip: everything the PC produced, everything the clone emitted, and a starting
-    #: state.
+    #: state the box sends.
     DEVICE_CHIP = 1
 
 
@@ -766,7 +780,7 @@ class TransformOp(IntEnum):
 
     #: The destination gets the source, and the source reads as untouched.
     REMAP = 0
-    #: Two controls of one kind exchanged: two remaps, one each way.
+    #: Two controls exchanged: two remaps, one each way.
     SWAP = 1
     #: The destination gets the source, and the source stays.
     COPY = 2

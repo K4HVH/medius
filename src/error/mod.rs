@@ -39,16 +39,10 @@ pub enum Error {
     LockScaleRange { scale: i16, min: i16, max: i16 },
 
     #[error(
-        "lock scale {scale} reverses, but this control (class {class}) has no negative side; use 0 or \
-         more. Only a mouse axis, a stick axis or a motion axis takes a negative scale"
+        "lock scale {scale} reverses, and a button, key, media usage, finger or light (class {class}) has \
+         nothing to reverse; use 0 or more"
     )]
     LockScaleUsage { scale: i16, class: u8 },
-
-    #[error("{direction:?} names the negative side, which a {what} lacks; use Both or Positive")]
-    LockDirection {
-        direction: crate::types::Direction,
-        what: &'static str,
-    },
 
     #[error("a {what} takes {takes}")]
     OutputValue {
@@ -62,9 +56,6 @@ pub enum Error {
         verb: &'static str,
         instead: &'static str,
     },
-
-    #[error("a clip cannot auto-lock {what:?}; lock it with lock_all")]
-    AutolockBlanket { what: crate::types::Blanket },
 
     #[error("subscription needs {needed} catch entries; the box holds {limit}")]
     CatchTableFull { needed: usize, limit: usize },
@@ -116,9 +107,9 @@ pub enum Error {
     },
 
     #[error(
-        "{op:?} transform cannot take {src:?} to {dst:?}: it needs two different controls, each a \
-         switch, a mouse axis or a pad control with one number, and a swap needs two of one kind. To \
-         weigh a control, use scale"
+        "{op:?} transform cannot take {src:?} to {dst:?}: it needs two different controls, and nothing \
+         sets the audio a haptic plays, so one is only the source of a remap or copy. To weigh a \
+         control, use scale"
     )]
     TransformOpFields {
         op: crate::types::TransformOp,

@@ -1,4 +1,4 @@
-//! Game pad vocabulary (§3.16): control ids, and a finger's position.
+//! Controller vocabulary: control ids, and a finger's position.
 
 use crate::types::LockTarget;
 
@@ -33,13 +33,13 @@ macro_rules! pad_ids {
 }
 
 pad_ids! {
-    /// Game pad button.
+    /// Controller button.
     ///
-    /// `South` to `Misc6` are the same buttons on every kind of pad the box knows the layout of. `N1`
-    /// to `N32` are the numbered buttons of a generic pad, whose descriptor doesn't say which one is
-    /// A. [`PadCaps::has_button`](crate::PadCaps::has_button) says which the cloned pad has.
+    /// `South` to `Misc6` are the same buttons on every kind of controller the box knows the layout of. `N1`
+    /// to `N32` are the numbered buttons of a generic controller, whose descriptor doesn't say which one is
+    /// A. [`PadCaps::has_button`](crate::PadCaps::has_button) says which the cloned controller has.
     PadButton {
-        /// A on an Xbox pad, cross on a PlayStation pad.
+        /// A on an Xbox controller, cross on a PlayStation controller.
         South = 0,
         /// B, or circle.
         East = 1,
@@ -63,7 +63,7 @@ pad_ids! {
         DpadDown = 12,
         DpadLeft = 13,
         DpadRight = 14,
-        /// Share on an Xbox Series pad, mute on a DualSense, capture on a Switch Pro.
+        /// Share on an Xbox Series controller, mute on a DualSense, capture on a Switch Pro.
         Misc1 = 15,
         RightPaddle1 = 16,
         LeftPaddle1 = 17,
@@ -76,7 +76,7 @@ pad_ids! {
         Misc4 = 23,
         Misc5 = 24,
         Misc6 = 25,
-        /// Button 1 of a generic pad.
+        /// Button 1 of a generic controller.
         N1 = 32,
         N2 = 33,
         N3 = 34,
@@ -108,13 +108,13 @@ pad_ids! {
         N29 = 60,
         N30 = 61,
         N31 = 62,
-        /// Button 32 of a generic pad.
+        /// Button 32 of a generic controller.
         N32 = 63,
     }
 }
 
 pad_ids! {
-    /// Stick axis or trigger of a game pad. Full stick is -32768 to 32767; full trigger is 0 to 65535.
+    /// Stick axis or trigger of a controller. Full stick is -32768 to 32767; full trigger is 0 to 65535.
     PadAxis {
         /// Left stick X (right positive).
         LeftX = 0,
@@ -131,15 +131,9 @@ pad_ids! {
     }
 }
 
-impl PadAxis {
-    pub(crate) const fn is_trigger(self) -> bool {
-        matches!(self, PadAxis::LeftTrigger | PadAxis::RightTrigger)
-    }
-}
-
 pad_ids! {
     /// Gyro axis, in thousandths of a degree a second, or accelerometer axis, in millionths of g. A
-    /// pad lying flat reads about 1,000,000 on `AccelY`.
+    /// controller lying flat reads about 1,000,000 on `AccelY`.
     PadMotion {
         GyroX = 0,
         GyroY = 1,
@@ -151,7 +145,7 @@ pad_ids! {
 }
 
 pad_ids! {
-    /// Finger on a game pad's touchpad.
+    /// Finger on a controller's touchpad.
     PadTouch {
         /// First finger, or a Steam Controller's left trackpad.
         First = 0,
@@ -162,7 +156,7 @@ pad_ids! {
 
 pad_ids! {
     /// One axis of a finger's position, as an offset from the touchpad's centre: -32768 to 32767, and 0
-    /// while the finger is up. Transforms and clip triggers take one.
+    /// while the finger is up.
     PadTouchAxis {
         /// First finger's X (right positive).
         FirstX = 2,
@@ -175,7 +169,7 @@ pad_ids! {
     }
 }
 
-/// Stick of a game pad, both axes.
+/// Stick of a controller, both axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PadStick {
     Left,
@@ -187,7 +181,7 @@ impl PadStick {
     pub const ALL: &'static [PadStick] = &[PadStick::Left, PadStick::Right];
 }
 
-/// Trigger of a game pad: its pull, or the effect on it.
+/// Trigger of a controller: its pull, or the effect on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PadTrigger {
     Left,
@@ -200,7 +194,7 @@ impl PadTrigger {
 }
 
 pad_ids! {
-    /// Motor of a game pad. A level is 0 to 65535.
+    /// Motor of a controller. A level is 0 to 65535.
     PadMotor {
         /// The heavy motor.
         Low = 0,
@@ -212,7 +206,7 @@ pad_ids! {
 }
 
 pad_ids! {
-    /// Haptic actuator of a game pad, driven by audio samples.
+    /// Haptic of a controller, driven by audio samples.
     PadHaptic {
         Left = 4,
         Right = 5,
@@ -220,7 +214,7 @@ pad_ids! {
 }
 
 pad_ids! {
-    /// Light on a game pad.
+    /// Light on a controller.
     PadLight {
         Colour = 8,
         /// The player lights.
@@ -233,7 +227,7 @@ pad_ids! {
 }
 
 pad_ids! {
-    /// Anything the game sends a pad.
+    /// Anything the game sends a controller.
     PadOutput {
         /// The heavy motor.
         MotorLow = 0,
@@ -288,7 +282,7 @@ impl From<PadLight> for PadOutput {
     }
 }
 
-/// Finger position across a game pad's touchpad.
+/// Finger position across a controller's touchpad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Touch {
     /// 0 at the left edge, 65535 at the right.
@@ -332,5 +326,23 @@ impl From<PadTouchAxis> for LockTarget {
 impl From<PadLight> for LockTarget {
     fn from(l: PadLight) -> LockTarget {
         LockTarget::PadLight(l)
+    }
+}
+impl From<PadOutput> for LockTarget {
+    fn from(o: PadOutput) -> LockTarget {
+        match o {
+            PadOutput::MotorLow => PadMotor::Low.into(),
+            PadOutput::MotorHigh => PadMotor::High.into(),
+            PadOutput::MotorLeftTrigger => PadMotor::LeftTrigger.into(),
+            PadOutput::MotorRightTrigger => PadMotor::RightTrigger.into(),
+            PadOutput::HapticLeft => PadHaptic::Left.into(),
+            PadOutput::HapticRight => PadHaptic::Right.into(),
+            PadOutput::EffectLeft => LockTarget::PadEffect(PadTrigger::Left),
+            PadOutput::EffectRight => LockTarget::PadEffect(PadTrigger::Right),
+            PadOutput::LightColour => PadLight::Colour.into(),
+            PadOutput::LightPlayer => PadLight::Player.into(),
+            PadOutput::LightMute => PadLight::Mute.into(),
+            PadOutput::LightGuide => PadLight::Guide.into(),
+        }
     }
 }

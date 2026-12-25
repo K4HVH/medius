@@ -41,7 +41,7 @@ fn clip_reply(total: u32) -> Vec<u8> {
     let mut p = vec![0u8; 31];
     p[0] = Q_CLIP;
     p[6..10].copy_from_slice(&total.to_le_bytes());
-    p.extend_from_slice(&[0, 0, 0]);
+    p.extend_from_slice(&[0, 0, 0, 0]);
     p
 }
 
@@ -318,7 +318,7 @@ mod let_go {
                 d.press(MediaKey::MUTE).unwrap();
                 Box::new(|d| d.release(MediaKey::MUTE))
             }),
-            ("pad button", |d| {
+            ("controller button", |d| {
                 d.press(PadButton::South).unwrap();
                 Box::new(|d| d.release(PadButton::South))
             }),
@@ -326,15 +326,11 @@ mod let_go {
                 d.press(PadTouch::First).unwrap();
                 Box::new(|d| d.release(PadTouch::First))
             }),
-            ("finger position", |d| {
-                d.move_finger(PadTouch::First, 5, 6).unwrap();
-                Box::new(|d| d.move_finger(PadTouch::First, 0, 0))
-            }),
             ("stick", |d| {
                 d.move_stick(PadStick::Left, 5, 6).unwrap();
                 Box::new(|d| d.move_stick(PadStick::Left, 0, 0))
             }),
-            ("pad trigger", |d| {
+            ("controller trigger", |d| {
                 d.move_trigger(PadTrigger::Left, 5).unwrap();
                 Box::new(|d| d.move_trigger(PadTrigger::Left, 0))
             }),

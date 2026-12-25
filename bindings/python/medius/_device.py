@@ -162,7 +162,7 @@ class Device(Handle):
 
     @classmethod
     def find_pad_box(cls) -> "Device":
-        """Open the first box whose clone is a game pad."""
+        """Open the first box whose clone is a controller."""
         out = ctypes.c_void_p()
         check(_native.lib.medius_device_find_pad_box(ctypes.byref(out)))
         return cls._adopt(out.value)
@@ -229,22 +229,8 @@ class Device(Handle):
         check(self._call(_native.lib.medius_device_discard_motion))
 
     def move_stick(self, stick: PadStick, x: int, y: int):
-        """Move both axes of a stick to a value that stays until the next move of it; reverts on
-        control-PC silence.
-
-        The value is added to the native one and clamped to the stick's range, -32768 to 32767, with
-        right and down positive. 0, 0 hands the stick back. To replace the native value, `lock` the
-        axes too. Successive values are reached in a straight line over the learnt command interval;
-        see `set_spread`.
-
-        A control the pad lacks is ignored with no reply; `Caps.pad` says what it has. With no pad
-        connected (a wireless one that's asleep), the box discards the value, and the library sends it
-        again once the pad connects::
-
-            device.move_stick(PadStick.RIGHT, 12000, 0)         # right stick 12000 further right
-            device.move_finger(PadTouch.FIRST, 30000, 20000)    # where the finger goes down
-            device.press(PadTouch.FIRST)
-        """
+        """Offset added to both axes of a stick until its next move, with right and down positive; the
+        sum is clamped to -32768 to 32767, and 0, 0 lets go."""
         stick = int(_enum(stick, PadStick, "stick"))
         x, y = _i32(x, "x"), _i32(y, "y")
         check(self._call(_native.lib.medius_device_move_stick, stick, x, y))
@@ -256,8 +242,8 @@ class Device(Handle):
         check(self._call(_native.lib.medius_device_move_stick_now, stick, x, y))
 
     def move_trigger(self, trigger: PadTrigger, value: int):
-        """Move a trigger's pull, added to the native one and clamped to 0 to 65535; as
-        `move_stick`."""
+        """Pull added to a trigger until its next move; the sum is clamped to 0 to 65535, and 0 lets
+        go."""
         trigger = int(_enum(trigger, PadTrigger, "trigger"))
         value = _i32(value, "value")
         check(self._call(_native.lib.medius_device_move_trigger, trigger, value))
@@ -269,8 +255,8 @@ class Device(Handle):
         check(self._call(_native.lib.medius_device_move_trigger_now, trigger, value))
 
     def move_gyro(self, x: int, y: int, z: int):
-        """Move the gyro, in thousandths of a degree a second added to the native value; as
-        `move_stick`."""
+        """Thousandths of a degree a second added to each gyro axis until the next move; 0, 0, 0 lets
+        go."""
         x, y, z = _i32(x, "x"), _i32(y, "y"), _i32(z, "z")
         check(self._call(_native.lib.medius_device_move_gyro, x, y, z))
 
@@ -280,7 +266,7 @@ class Device(Handle):
         check(self._call(_native.lib.medius_device_move_gyro_now, x, y, z))
 
     def move_accel(self, x: int, y: int, z: int):
-        """Move the accelerometer, in millionths of g added to the native value; as `move_stick`."""
+        """Millionths of g added to each accelerometer axis until the next move; 0, 0, 0 lets go."""
         x, y, z = _i32(x, "x"), _i32(y, "y"), _i32(z, "z")
         check(self._call(_native.lib.medius_device_move_accel, x, y, z))
 
@@ -290,8 +276,8 @@ class Device(Handle):
         check(self._call(_native.lib.medius_device_move_accel_now, x, y, z))
 
     def move_finger(self, finger: PadTouch, x: int, y: int):
-        """Move where the injected finger is once `press` puts it down, 0 to 65535 across the touchpad,
-        with right and down positive. It stays until changed; as `move_stick`."""
+        """Position of an injected finger, 0 to 65535 from the touchpad's top left corner; `press` puts
+        it down there, or at the centre with no position set."""
         finger = int(_enum(finger, PadTouch, "finger"))
         x, y = _finger_at(x, y)
         check(self._call(_native.lib.medius_device_move_finger, finger, x, y))
@@ -305,7 +291,7 @@ class Device(Handle):
     def move_axis(self, motion: Motion, timing: MoveTiming = MoveTiming.RIDE,
                   pending: PendingMotion = PendingMotion.KEEP):
         """Drive any `Motion`, choosing when it's emitted and what happens to motion already held for
-        a ride."""
+        a ride. A control the clone lacks is ignored with no reply; `caps` says what it has."""
         timing = _enum(timing, MoveTiming, "timing")
         pending = _enum(pending, PendingMotion, "pending")
         check(self._call(_native.lib.medius_device_move_axis, motion._c, int(timing), int(pending)))
@@ -315,9 +301,9 @@ class Device(Handle):
         check(self._call(_native.lib.medius_device_inject, _as_usage(input)._c, int(action)))
 
     def press(self, input: Usage):
-        """Press a button, key, media usage or pad button, or put a pad finger down where
-        `move_finger` has set it. `input` is a `Usage`, `Button`, `Key`, `MediaKey`, `PadButton` or
-        `PadTouch`."""
+        """Press a button, key, media usage or controller button, or put a finger down where
+        `move_finger` set it, or at the touchpad's centre. `input` is a `Usage`, `Button`, `Key`,
+        `MediaKey`, `PadButton` or `PadTouch`."""
         check(self._call(_native.lib.medius_device_press, _as_usage(input)._c))
 
     def soft_release(self, target: Union[Usage, OutputTarget]):
@@ -335,14 +321,14 @@ class Device(Handle):
         check(self._call(_native.lib.medius_device_force_release, _as_usage(input)._c))
 
     def output(self, target: OutputTarget, value: OutputValue):
-        """`OUTPUT`: set a motor, trigger effect or light, whatever the game or the PC writes to it,
-        until `soft_release`; reverts on control-PC silence.
+        """`OUTPUT`: set a motor, trigger effect or light until `soft_release`; reverts on control-PC
+        silence.
 
         - `PadMotor`: a level, 0 to 65535.
         - `PadTrigger`: a `TriggerEffect`.
         - `PadLight.COLOUR`: an `Rgb` or an `(r, g, b)` tuple.
-        - `PadLight.PLAYER`: a mask, 0 to 255, one bit a light. A pad that lights one at a time shows
-          the lowest set.
+        - `PadLight.PLAYER`: a mask, 0 to 255, one bit a light. A controller that lights one at a time
+          shows the lowest set.
         - `PadLight.MUTE`: 0 off, 1 on, 2 pulsing.
         - `PadLight.GUIDE`: a brightness, 0 to 255.
         - `KeyLight`: `True` or `False`.
@@ -375,34 +361,45 @@ class Device(Handle):
         )
 
     def scale(self, target: LockTarget, direction: Direction, scale: int):
-        """Weigh native input on a target and direction. `target` is a `LockTarget`, an `Axis`,
-        `PadAxis`, `PadMotion`, `PadMotor` or `PadHaptic`, or anything `press` takes. A light or a
-        finger axis raises `InvalidArgError`.
+        """Weigh native input on a target and direction. `target` is a `LockTarget`, or what one names:
+        a control enum's member or a `Usage`.
 
-        `scale` is the percent of the native value kept: 0 blocks, 100 passes, and values above
-        that amplify, up to 255 (2.55x). `lock` is a scale of 0, and `unlock` a scale of 100.
+        `scale` is the percent kept in that direction: 0 blocks, 100 passes, more amplifies, up to
+        `LOCK_SCALE_MAX`, and a negative scale reverses what it keeps, down to `LOCK_SCALE_MIN`. The
+        result is clamped to what the control holds.
 
-        A negative scale, down to `LOCK_SCALE_MIN`, weighs the native value and reverses it (-100
-        inverts). The delta's sign picks the slot before the weigh, so -100 on
-        `Direction.POSITIVE` turns rightward motion leftward and leaves leftward motion alone. A
-        negative scale is for mouse axes, stick axes and motion axes: on anything else it raises
-        `LockScaleUsageError`. A scale outside the range raises `LockScaleRangeError`.
+        ===============================  ==============================================================
+        Target                           What the scale weighs
+        ===============================  ==============================================================
+        Button, key, media usage,        one edge: `POSITIVE` going down or lit, `NEGATIVE` coming up
+        finger or keyboard light         or going dark. <100 blocks it, 100 or more passes it
+        Mouse axis                       the counts in each native report
+        Stick, trigger, motion or        its value
+        finger axis
+        Motor, trigger effect or guide   the level or strength the game set
+        light
+        Haptic                           each audio sample the game sent
+        Colour light                     each of red, green and blue
+        Player lights, mute light        <100 turns them off, 100 or more leaves them as the game set
+                                         them
+        ===============================  ==============================================================
 
-        A delta takes at most two scales, one for its absolute direction and one for its relative
-        direction, and they multiply. A block in either zeroes the product. `Direction.BOTH` writes
-        the scale to the two fixed signs and a full pass to the relative pair. Name a relative
-        direction to weigh it.
+        The sign of the value picks the direction, so a `POSITIVE` of -100 on X turns rightward motion
+        left and leaves leftward motion alone. A direction a value never has, such as `NEGATIVE` on a
+        trigger, weighs nothing. `Direction.WITH` and `Direction.AGAINST` are measured against the
+        bearing, and weigh nothing until one is live (`set_bearing`).
 
-        `Direction.WITH` and `Direction.AGAINST` do nothing until a bearing is live (`set_bearing`).
-        A momentary usage, motor or haptic actuator has no bearing, so either raises
-        `RelativeDirectionError` on one. A scale below full pass locks a momentary usage, and full
-        pass or more unlocks it. A media usage has no edges, so an edge direction on one is sent as
-        `Direction.BOTH`, and `query_locks` reports it as `BOTH`.
+        A value takes at most two scales, one for its fixed direction and one for its relative
+        direction, and they multiply. `Direction.BOTH` writes the scale to the two fixed directions and
+        a full pass to the two relative ones::
 
-        On a game pad, the scale weighs a stick's distance from its centre, a trigger's pull, a
-        motion axis's value, or what the game sent a motor or haptic actuator, and the bearing is the
-        sign of the value a move set. A trigger, motor or haptic actuator has no negative side, so
-        `Direction.NEGATIVE` on one raises `LockDirectionError`.
+            device.scale(Axis.X, Direction.AGAINST, 40)           # 40% of motion opposing the injection
+            device.scale(PadAxis.RIGHT_X, Direction.AGAINST, 40)  # the same on a controller's stick
+            device.scale(PadMotor.LOW, Direction.BOTH, 50)        # the game's rumble at half strength
+
+        A scale past either limit raises `LockScaleRangeError`. A button, key, media usage, finger or
+        keyboard light has no bearing and nothing to reverse: `Direction.WITH` or `Direction.AGAINST` on
+        one raises `RelativeDirectionError`, and a negative scale `LockScaleUsageError`.
         """
         direction = _enum(direction, Direction, "direction")
         check(
@@ -415,7 +412,7 @@ class Device(Handle):
         )
 
     def scale_all(self, what: Blanket, direction: Direction, scale: int):
-        """Weigh a whole class blanket; see `scale` for what the number means."""
+        """Weigh a `Blanket` group; see `scale` for the number."""
         what = _enum(what, Blanket, "what")
         direction = _enum(direction, Direction, "direction")
         check(
@@ -425,12 +422,9 @@ class Device(Handle):
         )
 
     def lock_all(self, what: Blanket, direction: Direction):
-        """Block a whole class blanket.
-
-        `Blanket.KEYS` honours the direction: `POSITIVE` blocks press edges only, `NEGATIVE` release
-        edges only. On a pad group, the box skips each control that doesn't take the direction or
-        scale: `NEGATIVE` on `Blanket.PAD_AXES` locks one side of each stick axis and no trigger.
-        """
+        """Block a `Blanket` group: every control in it, in one direction. On `Blanket.PAD_TOUCH`,
+        `Direction.WITH`, `Direction.AGAINST` or a negative scale weighs the fingers' positions
+        alone."""
         what = _enum(what, Blanket, "what")
         direction = _enum(direction, Direction, "direction")
         check(self._call(_native.lib.medius_device_lock_all, int(what), int(direction)))
@@ -530,9 +524,10 @@ class Device(Handle):
         """Set the percent of the host's command interval an injected delta is released across. 0
         puts the whole delta on the next emitted report, 100 spreads it across one command interval,
         and >100 overlaps. A command loop at the native report rate keeps each command whole, on one
-        report. A pad control moved to a new value gets there in a straight line over the same time.
-        Until the box learns the host's command period from MOVE arrivals (`SpreadStatus.span_us`),
-        each delta is emitted whole."""
+        report. A stick, trigger, motion sensor or finger moved to a new value gets there in a straight
+        line over the same time. Until the box learns the host's command period from MOVE arrivals
+        (`SpreadStatus.span_us`), each delta is emitted whole, as is any move sent with
+        `MoveTiming.NOW`, `PendingMotion.FLUSH` or `PendingMotion.DISCARD`."""
         check(self._call(_native.lib.medius_device_set_spread, _u16(percent, "percent")))
 
     def set_exact_polling(self, on: bool):
@@ -825,38 +820,41 @@ class Device(Handle):
         return patch_from_c(out)
 
     def transform(self, transform: Transform) -> None:
-        """`TRANSFORM` (§3.15): add or overwrite one transform.
+        """`TRANSFORM`: add or overwrite one transform. `Transform` says what each pair of controls does.
 
-        Gives one control the clone declares to another; `Transform` says what each pair does. To weigh
-        or reverse a control in place, use `scale`; it runs first and passes the transform what it kept.
-        Every emitted report stays one the real device could produce, so `allow_imperfect_clones` isn't
-        needed.
+        Every transform reads the native value, after `scale`, and what several give one control adds
+        up. An entry is keyed by its source, destination and level's sign, and a second with that key
+        overwrites its op, level and amount.
 
-        Keyed by the source, the destination and the level's sign. Every entry reads the native value,
-        never another entry's result, and what several give one control adds up.
+        Raised before anything is sent:
 
-        A usage no device has raises `InvalidArgError`, and a pair the op doesn't take
-        `TransformOpFieldsError`. A pair that needs a `level` or an `amount` and has none raises
-        `TransformValueError`. So does a pair given one it doesn't take. An entry beyond the table's
-        capacity raises `TransformTableFullError`. `query_transforms` confirms what the box holds, and
-        omits an entry naming a control the clone does not declare.
+        - `InvalidArgError`: a usage no device has;
+        - `TransformOpFieldsError`: one control as both ends, a transform to a haptic, or a swap
+          with one;
+        - `TransformValueError`: no `level` or `amount` where the transform needs one, or one where it
+          takes none;
+        - `TransformTableFullError`: an entry beyond `TRANSFORM_MAX_ENTRIES`.
+
+        The box ignores a control the clone lacks with no reply: `query_transforms` confirms what it
+        holds.
         """
         c = transform_to_c(transform)
         check(self._call(_native.lib.medius_device_transform, ctypes.byref(c)))
 
     def untransform(self, transform: Transform) -> None:
-        """`TRANSFORM` remove (§3.15): drop every transform with this source and destination, whatever
+        """`TRANSFORM` remove: drop every transform with this source and destination, whatever
         its op and amount. With a `level` other than 0, drop only the one on that side of 0. A no-op on
         the box if it holds none."""
         c = transform_to_c(transform)
         check(self._call(_native.lib.medius_device_untransform, ctypes.byref(c)))
 
     def clear_transforms(self) -> None:
-        """`TRANSFORM` clear (§3.15): drop the whole transform table."""
+        """`TRANSFORM` clear: drop the whole transform table."""
         check(self._call(_native.lib.medius_device_clear_transforms))
 
     def transform_swap(self, a, b) -> None:
-        """Exchange two controls of one kind: a `transform` of `Transform.swap`."""
+        """Exchange two controls: a `transform` of `Transform.swap`. A pair that needs a level or an
+        amount goes through `transform`."""
         s = _as_lock_target(a)
         d = _as_lock_target(b)
         check(self._call(_native.lib.medius_device_transform_swap, s._c, d._c))
@@ -895,7 +893,7 @@ class Device(Handle):
 
         A stream starts with the box's state (the starting state): a `UsageSnapshot` for each class it
         watches, its `direction` `Direction.BOTH`, and the current sticks, triggers, fingers and outputs
-        it watches. An output the game hasn't set gives nothing. For a class another stream already
+        it watches, whatever direction the filters name. An output the game hasn't set gives nothing. For a class another stream already
         watches, the state is the class's last event, with that event's stamp. The state comes again
         after a reconnect or a session release, because the stream misses what changes during one.
         """
@@ -910,11 +908,11 @@ class Device(Handle):
         return EventStream(out.value, self)
 
     def input_events(self, filters: Union[CatchFilter, Sequence[CatchFilter]]) -> InputStream:
-        """Subscribe to decoded input: press and release edges, motion, and a game pad's values.
+        """Subscribe to decoded input: press and release edges, motion, and a controller's values.
 
         Every filter must name an input class and cover both edges of a usage or both signs of an
         axis; build them with `CatchFilter.watch*` or `CatchFilter.all_input()`. A traffic class, a
-        keyboard's lights, what the game sends a pad, `everything()`, or a filter narrowed to one edge
+        keyboard's lights, what the game sends a controller, `everything()`, or a filter narrowed to one edge
         or sign is refused.
 
         What is held when the stream starts gives no press: a receive adds it to `InputStream.held`,

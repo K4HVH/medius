@@ -6,7 +6,7 @@ use crate::protocol::opcode::{
     CATCH_CLS_MEDIA, CATCH_CLS_VEND_BULK, CATCH_CLS_VEND_INTR, CATCH_ID_ANY, CLS_KEY_LIGHT,
     CLS_PAD_AXIS, CLS_PAD_BTN, CLS_PAD_MOTION, CLS_PAD_OUT, CLS_PAD_TOUCH,
 };
-use crate::types::{Axis, Class, ClockEstimate, Direction, PadAxis, PadOutput, Usage};
+use crate::types::{Axis, Class, ClockEstimate, Direction, PadAxis, PadMotion, PadOutput, Usage};
 
 /// Class a [`CatchFilter`] addresses.
 ///
@@ -49,17 +49,17 @@ pub enum CatchClass {
     /// Control transfer a clip ran against the real device
     /// ([`ClipFrame::transfer`](crate::ClipFrame::transfer)); `id` is the endpoint number (0 = EP0).
     ClipTransfer = CATCH_CLS_CLIP_XFER,
-    /// Game pad button; `id` is a [`PadButton`](crate::PadButton).
+    /// Controller button; `id` is a [`PadButton`](crate::PadButton).
     PadButton = CLS_PAD_BTN,
-    /// Game pad stick axis or trigger; `id` is a [`PadAxis`]. An event carries all six.
+    /// Controller stick axis or trigger; `id` is a [`PadAxis`]. An event carries all six.
     PadAxis = CLS_PAD_AXIS,
-    /// Game pad gyro or accelerometer axis; `id` is a [`PadMotion`](crate::PadMotion). An event
+    /// Controller gyro or accelerometer axis; `id` is a [`PadMotion`]. An event
     /// carries all six, on every native report with motion.
     PadMotion = CLS_PAD_MOTION,
-    /// Finger on a game pad's touchpad, its contact and its position; `id` is a
+    /// Finger on a controller's touchpad, its contact and its position; `id` is a
     /// [`PadTouch`](crate::PadTouch).
     PadTouch = CLS_PAD_TOUCH,
-    /// Anything the game sends the pad; `id` is a [`PadOutput`].
+    /// Anything the game sends the controller; `id` is a [`PadOutput`].
     PadOutput = CLS_PAD_OUT,
     /// Light on a keyboard, which the PC turns on and off; `id` is its LED usage.
     KeyLight = CLS_KEY_LIGHT,
@@ -96,7 +96,7 @@ impl CatchClass {
         })
     }
 
-    /// Whether this is a parsed-input class: button, key, media, axis, or a game pad's buttons, axes,
+    /// Whether this is a parsed-input class: button, key, media, axis, or a controller's buttons, axes,
     /// motion and fingers. These arrive decoded with no packet, so a [`Capture`] means nothing on them.
     pub fn is_input(self) -> bool {
         !self.is_traffic() && !matches!(self, CatchClass::PadOutput | CatchClass::KeyLight)
@@ -116,10 +116,10 @@ impl CatchClass {
             | CatchClass::PadButton
             | CatchClass::PadTouch
             | CatchClass::KeyLight => DirectionMeaning::Edge,
-            CatchClass::Axis => DirectionMeaning::Sign,
-            CatchClass::PadAxis | CatchClass::PadMotion | CatchClass::PadOutput => {
-                DirectionMeaning::Unused
-            }
+            CatchClass::Axis
+            | CatchClass::PadAxis
+            | CatchClass::PadMotion
+            | CatchClass::PadOutput => DirectionMeaning::Sign,
             _ => DirectionMeaning::Flow,
         }
     }
@@ -130,12 +130,10 @@ impl CatchClass {
 pub enum DirectionMeaning {
     /// [`Direction::PRESS`] or [`Direction::RELEASE`].
     Edge,
-    /// Sign of a relative delta.
+    /// Sign of a mouse axis's delta, or the side of 0 a controller's value is on.
     Sign,
     /// [`Direction::IN`] or [`Direction::OUT`].
     Flow,
-    /// The class's events arrive whatever the direction.
-    Unused,
 }
 
 /// Byte-oriented part of the catch address space, so a traffic constructor cannot take any other class.
@@ -312,7 +310,7 @@ pub struct CatchFilter {
 }
 
 impl CatchFilter {
-    /// One button, key, media usage, pad button, pad finger or keyboard light. A finger's events carry
+    /// One button, key, media usage, controller button, finger or keyboard light. A finger's events carry
     /// its position as well as its contact.
     pub fn watch(usage: impl Into<Usage>) -> CatchFilter {
         let u = usage.into();
@@ -334,27 +332,32 @@ impl CatchFilter {
         CatchFilter::blanket(CatchClass::Axis)
     }
 
-    /// One stick axis or trigger of a game pad.
+    /// One stick axis or trigger of a controller.
     pub fn watch_pad_axis(axis: PadAxis) -> CatchFilter {
         CatchFilter::exact(CatchClass::PadAxis, axis.as_u16())
     }
 
-    /// Every stick axis and trigger of a game pad.
+    /// Every stick axis and trigger of a controller.
     pub fn watch_pad_axes() -> CatchFilter {
         CatchFilter::blanket(CatchClass::PadAxis)
     }
 
-    /// A game pad's gyro and accelerometer, on every native report that carries them.
-    pub fn watch_pad_motion() -> CatchFilter {
+    /// One gyro or accelerometer axis of a controller, as it changes.
+    pub fn watch_pad_motion(axis: PadMotion) -> CatchFilter {
+        CatchFilter::exact(CatchClass::PadMotion, axis.as_u16())
+    }
+
+    /// A controller's whole gyro and accelerometer, on every native report that carries them.
+    pub fn watch_pad_motions() -> CatchFilter {
         CatchFilter::blanket(CatchClass::PadMotion)
     }
 
-    /// One thing the game sends a pad: a motor, haptic actuator, trigger effect or light.
+    /// One thing the game sends a controller: a motor, haptic, trigger effect or light.
     pub fn watch_pad_output(output: impl Into<PadOutput>) -> CatchFilter {
         CatchFilter::exact(CatchClass::PadOutput, output.into().as_u16())
     }
 
-    /// Everything the game sends a pad.
+    /// Everything the game sends a controller.
     pub fn watch_pad_outputs() -> CatchFilter {
         CatchFilter::blanket(CatchClass::PadOutput)
     }
@@ -369,7 +372,7 @@ impl CatchFilter {
             CatchFilter::watch_axes(),
             CatchFilter::watch_class(Class::PadButton),
             CatchFilter::watch_pad_axes(),
-            CatchFilter::watch_pad_motion(),
+            CatchFilter::watch_pad_motions(),
             CatchFilter::watch_class(Class::PadTouch),
         ]
     }
@@ -416,6 +419,9 @@ impl CatchFilter {
     }
 
     /// Restrict to one direction, sign or edge.
+    ///
+    /// On a stick, trigger, motion axis or output, `Positive` takes each event with the value above 0, and
+    /// the one that takes it back to 0 or below. `Negative` is the same below 0.
     pub fn with_direction(mut self, direction: Direction) -> CatchFilter {
         self.direction = direction;
         self

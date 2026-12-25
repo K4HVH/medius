@@ -177,12 +177,13 @@ impl Device {
     /// interval; values above 100 overlap and are allowed. A command loop at the native report rate
     /// keeps each command whole, on one report.
     ///
-    /// A pad control moved to a new value gets there in a straight line over the same time.
+    /// A stick, trigger, motion sensor or finger moved to a new value gets there in a straight line over the
+    /// same time.
     ///
     /// The box learns the interval from `MOVE` arrivals and spreads nothing until it has
-    /// ([`SpreadStatus::span_us`](crate::SpreadStatus)). Motion asking for exact timing is released
-    /// at once: [`move_rel_now`](Self::move_rel_now) and the other `_now` moves,
-    /// [`flush_motion`](Self::flush_motion) and [`discard_motion`](Self::discard_motion).
+    /// ([`SpreadStatus::span_us`](crate::SpreadStatus)). A move of anything sent with
+    /// [`MoveTiming::Now`](crate::MoveTiming::Now), [`PendingMotion::Flush`](crate::PendingMotion::Flush) or
+    /// [`PendingMotion::Discard`](crate::PendingMotion::Discard) skips spreading.
     ///
     /// ```no_run
     /// # use medius::{Device, Result};

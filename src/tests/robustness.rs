@@ -202,7 +202,7 @@ fn a_clip_status_past_the_wire_caps_still_answers() {
     );
     assert_eq!(config.packet_triggers[6].hits, 6);
     let reply = mock.replied_frames().pop().unwrap().payload;
-    assert_eq!(reply.len(), 458);
+    assert_eq!(reply.len(), 459);
     assert_eq!(device.query_clip_triggers().unwrap().len(), 32);
     let reply = mock.replied_frames().pop().unwrap().payload;
     assert_eq!(reply.len(), 322);

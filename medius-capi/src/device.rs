@@ -287,7 +287,7 @@ pub unsafe extern "C" fn medius_device_find_keyboard_box(
     })
 }
 
-/// Open the first box whose clone is a game pad, handshake, and write the handle to `*out`.
+/// Open the first box whose clone is a controller, handshake, and write the handle to `*out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_find_pad_box(out: *mut *mut MediusDevice) -> MediusStatus {
     guard_status(|| {
@@ -372,17 +372,8 @@ fn with_motion(dev: *mut MediusDevice, motion: MediusMotion, timing: MoveTiming)
     with_device(dev, |d| d.move_axis(motion, timing, PendingMotion::Keep))
 }
 
-/// Move both axes of a stick to a value that stays until the next move of it; reverts on control-PC silence.
-/// `stick` takes a `MEDIUS_PAD_STICK_*` constant; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
-///
-/// The value is added to the native one and clamped to the stick's range, -32768 to 32767, with right and
-/// down positive. 0, 0 hands the stick back. To replace the native value, `medius_device_lock` the axes too.
-/// Successive values are reached in a straight line over the learnt command interval; see
-/// `medius_device_set_spread`.
-///
-/// A control the pad lacks is ignored with no reply; `MediusCaps::pad` says what it has. With no pad
-/// connected (a wireless one that's asleep), the box discards the value, and the library sends it again once
-/// the pad connects.
+/// Offset added to both axes of a stick until its next move, with right and down positive; the sum is clamped
+/// to -32768 to 32767, and 0, 0 lets go. `stick` takes a `MEDIUS_PAD_STICK_*` constant.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_stick(
     dev: *mut MediusDevice,
@@ -404,8 +395,8 @@ pub unsafe extern "C" fn medius_device_move_stick_now(
     with_motion(dev, medius_motion_stick(stick, x, y), MoveTiming::Now)
 }
 
-/// Move a trigger's pull, added to the native one and clamped to 0 to 65535; as `medius_device_move_stick`.
-/// `trigger` takes a `MEDIUS_PAD_TRIGGER_*` constant.
+/// Pull added to a trigger until its next move; the sum is clamped to 0 to 65535, and 0 lets go. `trigger`
+/// takes a `MEDIUS_PAD_TRIGGER_*` constant.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_trigger(
     dev: *mut MediusDevice,
@@ -425,7 +416,7 @@ pub unsafe extern "C" fn medius_device_move_trigger_now(
     with_motion(dev, medius_motion_trigger(trigger, value), MoveTiming::Now)
 }
 
-/// Move the gyro: thousandths of a degree a second, added to the native value; as `medius_device_move_stick`.
+/// Thousandths of a degree a second added to each gyro axis until the next move; 0, 0, 0 lets go.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_gyro(
     dev: *mut MediusDevice,
@@ -447,7 +438,7 @@ pub unsafe extern "C" fn medius_device_move_gyro_now(
     with_motion(dev, medius_motion_gyro(x, y, z), MoveTiming::Now)
 }
 
-/// Move the accelerometer: millionths of g, added to the native value; as `medius_device_move_stick`.
+/// Millionths of g added to each accelerometer axis until the next move; 0, 0, 0 lets go.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_accel(
     dev: *mut MediusDevice,
@@ -469,9 +460,8 @@ pub unsafe extern "C" fn medius_device_move_accel_now(
     with_motion(dev, medius_motion_accel(x, y, z), MoveTiming::Now)
 }
 
-/// Set where the injected finger is once `medius_device_press` puts it down, 0 to 65535 across the touchpad,
-/// with right and down positive. It stays until changed; as `medius_device_move_stick`. `finger` takes a
-/// `MEDIUS_PAD_TOUCH_*` constant.
+/// Position of an injected finger, 0 to 65535 from the touchpad's top left corner; `medius_device_press` puts
+/// it down there, or at the centre with no position set. `finger` takes a `MEDIUS_PAD_TOUCH_*` constant.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_finger(
     dev: *mut MediusDevice,
@@ -494,9 +484,9 @@ pub unsafe extern "C" fn medius_device_move_finger_now(
 }
 
 /// Drive any `MediusMotion`, choosing when it's emitted and what happens to motion already held for a ride.
-/// `motion.kind` takes a `MEDIUS_MOTION_KIND_*` constant, `timing` a
-/// `MEDIUS_MOVE_TIMING_*` one and `pending` a `MEDIUS_PENDING_MOTION_*` one; any other value is
-/// `MEDIUS_STATUS_ERR_INVALID_ARG`.
+/// `motion.kind` takes a `MEDIUS_MOTION_KIND_*` constant, `timing` a `MEDIUS_MOVE_TIMING_*` one and `pending`
+/// a `MEDIUS_PENDING_MOTION_*` one; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`. A control the clone
+/// lacks is ignored with no reply; `MediusCaps` says what it has.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_axis(
     dev: *mut MediusDevice,
@@ -539,7 +529,7 @@ fn with_input(
     })
 }
 
-/// Drive one momentary usage (button, key, media, pad button or pad finger) with an explicit action.
+/// Drive one momentary usage (button, key, media, controller button or finger) with an explicit action.
 /// `action` takes a `MEDIUS_ACTION_*` constant; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_inject(
@@ -553,8 +543,8 @@ pub unsafe extern "C" fn medius_device_inject(
     with_input(dev, input, |d, u| d.inject(u, action))
 }
 
-/// Press a usage (`MEDIUS_ACTION_PRESS`). A pad finger goes down where `medius_device_move_finger` has set
-/// it.
+/// Press a usage (`MEDIUS_ACTION_PRESS`). A finger goes down where `medius_device_move_finger` set it, or at
+/// the touchpad's centre.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_press(
     dev: *mut MediusDevice,
@@ -582,15 +572,14 @@ pub unsafe extern "C" fn medius_device_force_release(
     with_input(dev, input, |d, u| d.force_release(u))
 }
 
-/// Set a motor, trigger effect or light, whatever the game or the PC writes to it, until
-/// `medius_device_release_output`; reverts on control-PC silence.
+/// Set a motor, trigger effect or light until `medius_device_release_output`; reverts on control-PC silence.
 ///
 /// | Target | Value |
 /// |---|---|
 /// | `medius_output_target_pad_motor` | `medius_output_value_level`, 0 to 65535 |
 /// | `medius_output_target_pad_trigger` | `medius_output_value_effect` |
 /// | `MEDIUS_PAD_LIGHT_COLOUR` | `medius_output_value_colour` |
-/// | `MEDIUS_PAD_LIGHT_PLAYER` | `medius_output_value_level`, a mask of 0 to 255, one bit a light. A pad that lights one at a time shows the lowest set |
+/// | `MEDIUS_PAD_LIGHT_PLAYER` | `medius_output_value_level`, a mask of 0 to 255, one bit a light. A controller that lights one at a time shows the lowest set |
 /// | `MEDIUS_PAD_LIGHT_MUTE` | `medius_output_value_level`: 0 off, 1 on, 2 pulsing |
 /// | `MEDIUS_PAD_LIGHT_GUIDE` | `medius_output_value_level`, a brightness of 0 to 255 |
 /// | `medius_output_target_key_light` | `medius_output_value_on` |
@@ -668,7 +657,11 @@ fn with_blanket(
     })
 }
 
-/// Weigh native input on a target and direction; `scale` is the percent of the native value kept.
+/// Weigh native input on a target and direction; `scale` is the percent of the native value kept. A button,
+/// key, finger or keyboard light is blocked under 100 and passes at 100 or more, and a media usage is weighed
+/// whole. On an output, the scale weighs what the game set: a motor's level, each sample of a
+/// haptic, an effect's strength, each of red, green and blue, or the guide light's brightness. The player
+/// and mute lights are off under 100.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_scale(
     dev: *mut MediusDevice,
@@ -679,7 +672,8 @@ pub unsafe extern "C" fn medius_device_scale(
     with_lock_target(dev, target, dir, |d, t, dir| d.scale(t, dir, scale))
 }
 
-/// Weigh a whole group. A pad group weighs each control in it that takes the direction and scale.
+/// Weigh a whole group, as `medius_device_scale` weighs one control. On `MEDIUS_BLANKET_PAD_TOUCH`,
+/// `MEDIUS_DIRECTION_WITH`, `_AGAINST` or a negative scale weighs the fingers' positions alone.
 /// `what` takes a `MEDIUS_BLANKET_*` constant and `dir` a `MEDIUS_DIRECTION_*` one; any other value is
 /// `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
@@ -1076,7 +1070,7 @@ pub unsafe extern "C" fn medius_device_query_patch_entry(
     query(dev, out, |d| d.query_patch_entry(index))
 }
 
-// Transforms (§3.15): one control given to another on the semantic path, not gated on the imperfect-clone
+// Transforms: one control given to another on the semantic path, not gated on the imperfect-clone
 // opt-in.
 
 fn with_transform(
@@ -1098,7 +1092,7 @@ fn with_transform(
     })
 }
 
-/// `TRANSFORM` (§3.15): add or overwrite one transform, fire-and-forget. Build it with
+/// `TRANSFORM`: add or overwrite one transform, fire-and-forget. Build it with
 /// `medius_transform_remap`, `_copy` or `_swap`.
 ///
 /// Every transform reads the native value, after `medius_device_scale`, and what several give one control
@@ -1108,9 +1102,9 @@ fn with_transform(
 /// Refused before anything is sent:
 ///
 /// - a usage no device has: `MEDIUS_STATUS_ERR_INVALID_ARG`;
-/// - one control as both ends, a swap of two different kinds of control, or a control a transform can't
-///   take: `MEDIUS_STATUS_ERR_TRANSFORM_OP_FIELDS`;
-/// - a `level` or `amount` of 0 where the pair needs one, or one set where the pair takes none:
+/// - one control as both ends, a transform to a haptic, or a swap with one:
+///   `MEDIUS_STATUS_ERR_TRANSFORM_OP_FIELDS`;
+/// - a `level` or `amount` of 0 where the transform needs one, or one set where it takes none:
 ///   `MEDIUS_STATUS_ERR_TRANSFORM_VALUE`;
 /// - an entry beyond `MEDIUS_MAX_TRANSFORM_ENTRIES`: `MEDIUS_STATUS_ERR_TRANSFORM_TABLE_FULL`.
 ///
@@ -1124,7 +1118,7 @@ pub unsafe extern "C" fn medius_device_transform(
     with_transform(dev, transform, |d, t| d.transform(&t))
 }
 
-/// `TRANSFORM` remove (§3.15): drop every transform with `transform`'s source and dest, whatever its op and
+/// `TRANSFORM` remove: drop every transform with `transform`'s source and dest, whatever its op and
 /// amount. With a `level` other than 0, drop only the one on that side of 0. A no-op on the box if it holds
 /// none.
 #[unsafe(no_mangle)]
@@ -1135,13 +1129,14 @@ pub unsafe extern "C" fn medius_device_untransform(
     with_transform(dev, transform, |d, t| d.untransform(&t))
 }
 
-/// `TRANSFORM` clear (§3.15): drop the whole transform table.
+/// `TRANSFORM` clear: drop the whole transform table.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_clear_transforms(dev: *mut MediusDevice) -> MediusStatus {
     with_device(dev, |d| d.clear_transforms())
 }
 
-/// Exchange two controls of one kind: `medius_device_transform` of `medius_transform_swap`.
+/// Exchange two controls: `medius_device_transform` of `medius_transform_swap`. A pair that needs a level or
+/// an amount goes through `medius_device_transform`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_transform_swap(
     dev: *mut MediusDevice,
@@ -1292,9 +1287,10 @@ pub unsafe extern "C" fn medius_device_set_render(
 
 /// Set the percent of the host's command interval an injected delta is released across. 0 puts
 /// the whole delta on the next emitted report, 100 spreads it across one command interval, and >100
-/// overlaps. A command loop at the native report rate keeps each command whole, on one report. A pad
-/// control moved to a new value gets there in a straight line over the same time. Until the box learns the
-/// host's command period from `MOVE` arrivals, each delta is emitted whole.
+/// overlaps. A command loop at the native report rate keeps each command whole, on one report. A stick,
+/// trigger, motion sensor or finger moved to a new value gets there in a straight line over the same time.
+/// Until the box learns the host's command period from `MOVE` arrivals, each delta is emitted whole, as is any move sent with
+/// `MEDIUS_MOVE_TIMING_NOW`, `MEDIUS_PENDING_MOTION_FLUSH` or `MEDIUS_PENDING_MOTION_DISCARD`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_set_spread(
     dev: *mut MediusDevice,

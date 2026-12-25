@@ -9,8 +9,8 @@ use crate::protocol::opcode::{
 };
 use crate::types::{PadStick, PadTouch, PadTrigger};
 
-/// What a [`move_axis`](crate::Device::move_axis) moves: a mouse axis by a delta, or a game pad control
-/// to a value that stays until the next move of it.
+/// What a [`move_axis`](crate::Device::move_axis) moves: a mouse axis by a delta, or a stick, trigger,
+/// motion sensor or finger to a value that stays until its next move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Motion {
     /// X and Y cursor axes together.
@@ -76,13 +76,12 @@ impl Motion {
 }
 
 /// Whether a move obeys [`set_movement_riding`](crate::Device::set_movement_riding) and
-/// [`set_spread`](crate::Device::set_spread) or bypasses them: the `NOW` bit of the `MOVE` flags byte
-/// (§3.1).
+/// [`set_spread`](crate::Device::set_spread) or bypasses them: the `NOW` bit of the `MOVE` flags byte.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MoveTiming {
     /// Follow both options. With riding on, a delta waits for a native cursor-motion report to carry
-    /// it. Off (the box default): nothing waits. A pad control's value never waits.
+    /// it. Off (the box default): nothing waits. A controller's value never waits.
     #[default]
     Ride = 0,
     /// Emit whole in the next report, native or one the box makes, whatever the options.
@@ -90,7 +89,7 @@ pub enum MoveTiming {
 }
 
 /// What a move does to motion the box already holds for a ride: the `FLUSH` and `DISCARD` bits of
-/// the `MOVE` flags byte (§3.1).
+/// the `MOVE` flags byte. A move with either skips spreading.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PendingMotion {

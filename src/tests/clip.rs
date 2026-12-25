@@ -219,8 +219,8 @@ fn clip_command_payload_bytes() {
     assert_eq!(clip_op_payload(CLIP_OP_STOP), [1]);
     assert_eq!(clip_op_payload(CLIP_OP_CLEAR), [6]);
     assert_eq!(clip_op_payload(CLIP_OP_FINALIZE), [7]);
-    assert_eq!(clip_set_payload(CLIP_SET_LOOP, 1), [1, 1]);
-    assert_eq!(clip_set_payload(CLIP_SET_RIDE, 1), [3, 1]);
+    assert_eq!(clip_set_payload(CLIP_SET_LOOP, 1), [1, 1, 0]);
+    assert_eq!(clip_set_payload(CLIP_SET_RIDE, 1), [3, 1, 0]);
     // CLIP_TRIGGER: [class][id u16 LE][edge][action][flags], with a level only for a number
     let flags = CLIP_TRIG_F_PRESENT | CLIP_TRIG_F_CONSUME;
     assert_eq!(
@@ -249,7 +249,7 @@ fn decode_clip_status_and_settings_from_one_frame() {
         0x02, // held_n
         0x00, 0x04, 0x00, // Button::SIDE2
         0x01, 0xE1, 0x00, // Key 0xE1
-        0x05, // autolock Aim|Buttons
+        0x05, 0x04, // autolock Aim|Buttons|KeyLights
         0x0E, // flags retain|finalized|ride
         0x00, // n_pkt
     ];
@@ -277,7 +277,7 @@ fn decode_clip_status_and_settings_from_one_frame() {
     assert_eq!(
         cfg,
         ClipSettings {
-            autolock: vec![Blanket::Aim, Blanket::Buttons],
+            autolock: vec![Blanket::Aim, Blanket::Buttons, Blanket::KeyLights],
             loop_: false,
             retain: true,
             finalized: true,
@@ -361,7 +361,12 @@ fn clip_command_frames_carry_the_right_bytes() {
     };
     assert_eq!(
         by(FrameType::ClipSet),
-        vec![vec![2, 1], vec![0, 0x05], vec![1, 1], vec![3, 1]]
+        vec![
+            vec![2, 1, 0],
+            vec![0, 0x05, 0],
+            vec![1, 1, 0],
+            vec![3, 1, 0]
+        ]
     );
     assert_eq!(
         by(FrameType::ClipCtrl),
@@ -617,7 +622,7 @@ fn byte_len_is_the_length_the_stream_encodes_to() {
 fn a_clip_reply_of_another_shape_is_refused() {
     let mut good = vec![0u8; 31];
     good[0] = 10;
-    good.extend_from_slice(&[0, 0, 0]);
+    good.extend_from_slice(&[0, 0, 0, 0]);
     assert!(ClipStatus::from_payload(&good).is_some());
     assert!(ClipSettings::from_payload(&good).is_some());
 
@@ -629,7 +634,7 @@ fn a_clip_reply_of_another_shape_is_refused() {
     // A shorter prefix.
     let mut older = vec![0u8; 25];
     older[0] = 10;
-    older.extend_from_slice(&[0, 0, 0]);
+    older.extend_from_slice(&[0, 0, 0, 0]);
     for bad in [long, short, older] {
         assert!(ClipStatus::from_payload(&bad).is_none(), "{bad:02X?}");
         assert!(ClipSettings::from_payload(&bad).is_none(), "{bad:02X?}");
@@ -658,6 +663,33 @@ fn a_trigger_on_a_number_is_one_entry_a_side() {
     clip.unbind(PadAxis::LeftX, Edge::Press).unwrap();
     assert_eq!(device.query_clip_triggers().unwrap(), []);
     assert!(device.link.desired().lock().is_idle());
+}
+
+// Motion and a bus event have one edge, so any edge names the same trigger.
+#[cfg(feature = "mock")]
+#[test]
+fn any_edge_names_a_trigger_on_motion_or_the_bus() {
+    use crate::{Axis, BusEventKind, ClipSource, Device, MockBox};
+
+    let device = Device::with_mock(MockBox::new());
+    let clip = device.clip();
+    for (on, level) in [
+        (ClipSource::from(Axis::Wheel), 3),
+        (BusEventKind::Resume.into(), 0),
+    ] {
+        let at = |edge| ClipTrigger::new(on, edge, ClipAction::Toggle).past(level);
+        for (set, removed) in [
+            (Edge::Both, Edge::Release),
+            (Edge::Release, Edge::Press),
+            (Edge::Press, Edge::Both),
+        ] {
+            clip.bind(at(set)).unwrap();
+            assert_eq!(device.query_clip_triggers().unwrap(), [at(Edge::Press)]);
+            clip.unbind(on, removed).unwrap();
+            assert_eq!(device.query_clip_triggers().unwrap(), []);
+            assert!(device.link.desired().lock().is_idle());
+        }
+    }
 }
 
 // A wildcard class and an entry with no name here are left out; a list of another length is refused.
@@ -722,7 +754,7 @@ mod packet_trigger {
         p[0] = 10;
         p[30] = 2;
         p.extend_from_slice(&[0x00, 0x04, 0x00, 0x01, 0xE1, 0x00]); // Button::SIDE2, Key 0xE1
-        p.extend_from_slice(&[0x05, 0x02]); // autolock Aim|Buttons, retain
+        p.extend_from_slice(&[0x05, 0x00, 0x02]); // autolock Aim|Buttons, retain
         p.push(entries.len() as u8);
         for e in entries {
             p.extend_from_slice(e);
@@ -1246,7 +1278,7 @@ mod packet_trigger {
         // Packet trigger count read off the wire, since the decode omits entries it cannot name.
         fn held_on_the_wire(device: &Device, mock: &MockBox) -> u8 {
             device.clip().query_config().unwrap();
-            mock.replied_frames().pop().unwrap().payload[33]
+            mock.replied_frames().pop().unwrap().payload[34]
         }
 
         // The three triggers no packet can match: the crate sends nothing, and the mock refuses the
@@ -1463,7 +1495,7 @@ mod packet_trigger {
             // The wire count too: the decode omits an entry it cannot name, so a stored relative
             // direction would not show in `read`.
             let reply = mock.replied_frames().pop().unwrap().payload;
-            assert_eq!((reply[33], reply.len()), (1, 34 + 10 + 4));
+            assert_eq!((reply[34], reply.len()), (1, 35 + 10 + 4));
         }
 
         // Consuming a packet is dropping traffic, which needs `OPTION(IMPERFECT)`. Watching one does not.

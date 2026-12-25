@@ -3,7 +3,7 @@ use crate::link::reconcile::TransformWireKey;
 use crate::protocol::command::transform_payload;
 use crate::protocol::opcode::{Q_TRANSFORMS, TRANSFORM_MAX_ENTRIES};
 use crate::protocol::{FrameType, Resp, parse_resp};
-use crate::types::{LockTarget, Transform, Transforms};
+use crate::types::{LockTarget, Transform, TransformOp, Transforms};
 
 use super::Device;
 use super::inject::validate_table_usage;
@@ -13,7 +13,7 @@ const SET: u8 = 1;
 const REMOVE: u8 = 0;
 
 impl Device {
-    /// `TRANSFORM` (§3.15): add or overwrite one transform.
+    /// `TRANSFORM`: add or overwrite one transform.
     ///
     /// Gives one control the clone declares to another; [`Transform`] says what each pair does. To weigh or
     /// reverse a control in place, use [`scale`](Device::scale); it runs first and passes the transform
@@ -76,13 +76,17 @@ impl Device {
         sent
     }
 
-    /// `TRANSFORM` remove (§3.15): drop the transforms with this source and destination, or with a
+    /// `TRANSFORM` remove: drop the transforms with this source and destination, or with a
     /// [`level`](Transform::level), the one on that side of 0. The op and amount are ignored. A no-op on
     /// the box if it holds none.
     pub fn untransform(&self, t: &Transform) -> Result<()> {
         validate_control(t.source)?;
         validate_control(t.dest)?;
-        validate_level(t)?;
+        // A removal ignores the op, and a swap takes a level wherever another op does.
+        validate_level(&Transform {
+            op: TransformOp::Swap,
+            ..*t
+        })?;
         let guard = self.link.state_guard();
         self.link.desired().lock().remove_transform(wire_key(t));
         let level = (t.level != 0).then_some((t.level, 0));
@@ -98,7 +102,7 @@ impl Device {
         )
     }
 
-    /// `TRANSFORM` clear (§3.15): drop the whole table (the `class 0xFF, id 0xFFFF, state 0`
+    /// `TRANSFORM` clear: drop the whole table (the `class 0xFF, id 0xFFFF, state 0`
     /// blanket).
     pub fn clear_transforms(&self) -> Result<()> {
         let guard = self.link.state_guard();
@@ -110,7 +114,8 @@ impl Device {
         )
     }
 
-    /// Exchange two controls of one kind: [`transform`](Device::transform) of [`Transform::swap`].
+    /// Exchange two controls: [`transform`](Device::transform) of [`Transform::swap`]. A pair that needs a
+    /// level or an amount goes through [`transform`](Device::transform).
     pub fn transform_swap(&self, a: impl Into<LockTarget>, b: impl Into<LockTarget>) -> Result<()> {
         self.transform(&Transform::swap(a, b))
     }
@@ -136,7 +141,7 @@ impl Device {
         self.transform(&Transform::copy(source, dest))
     }
 
-    /// `QUERY(TRANSFORMS)` → [`Transforms`] (§4.18): the table as the entries that rebuild it, and the
+    /// `QUERY(TRANSFORMS)` → [`Transforms`]: the table as the entries that rebuild it, and the
     /// table-full flag.
     pub fn query_transforms(&self) -> Result<Transforms> {
         let payload = self.link.query(Q_TRANSFORMS)?;

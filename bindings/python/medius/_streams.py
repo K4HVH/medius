@@ -108,7 +108,7 @@ class EventStream(_Stream):
 
 
 class InputStream(_Stream):
-    """A live stream of decoded input: press and release edges, motion, and a game pad's values.
+    """A live stream of decoded input: press and release edges, motion, and a controller's values.
 
     The box sends held-usage snapshots; this diffs them into edges. What is held when the stream starts
     gives no press: a receive adds it to `held`, and its release is an event. A usage that went down or

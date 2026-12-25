@@ -18,7 +18,7 @@ pub const MIN_PROTO_VER: u8 = 5;
 pub const INJ_BTN: u8 = 0;
 pub const INJ_KEY: u8 = 1;
 pub const INJ_MEDIA: u8 = 2;
-/// Game pad and keyboard light classes (§3.16), one vocabulary across `INJECT`, `OUTPUT`, `LOCK`,
+/// Controller and keyboard light classes, one vocabulary across `INJECT`, `OUTPUT`, `LOCK`,
 /// `CATCH`, `TRANSFORM` and clips.
 pub const CLS_PAD_BTN: u8 = 12;
 pub const CLS_PAD_AXIS: u8 = 13;
@@ -56,7 +56,7 @@ pub const Q_VERSION: u8 = 0;
 pub const Q_HEALTH: u8 = 1;
 /// Cloned device identity: vid/pid/bcd + serial/bos flags + primary kind + product (§4.3).
 pub const Q_DEVICE_INFO: u8 = 2;
-/// Cloned device capabilities (mouse, keyboard, per-class change_driven, game pad) (§4.4).
+/// Cloned device capabilities (mouse, keyboard, per-class change_driven, controller).
 pub const Q_CAPS: u8 = 3;
 /// Live native report rate + clone poll period + confidence (§4.5).
 pub const Q_RATE: u8 = 4;
@@ -128,7 +128,7 @@ pub const CLIP_OP_RESTART: u8 = 4;
 pub const CLIP_OP_TOGGLE: u8 = 5;
 pub const CLIP_OP_CLEAR: u8 = 6;
 pub const CLIP_OP_FINALIZE: u8 = 7;
-/// `CLIP_SET` scalar setting ids (OPTION-shaped `[id][value]`).
+/// `CLIP_SET` scalar setting ids (`[id][value u16]`).
 pub const CLIP_SET_AUTOLOCK: u8 = 0;
 pub const CLIP_SET_LOOP: u8 = 1;
 pub const CLIP_SET_RETAIN: u8 = 2;
@@ -156,17 +156,18 @@ pub const CLIP_CFG_F_LOOP: u8 = 0x01;
 pub const CLIP_CFG_F_RETAIN: u8 = 0x02;
 pub const CLIP_CFG_F_FINALIZED: u8 = 0x04;
 pub const CLIP_CFG_F_RIDE: u8 = 0x08;
-/// Autolock scope bits (`CLIP_SET(AUTOLOCK)` value): native input classes the clip auto-locks
-/// (0 = none).
-pub const CLIP_LOCK_AIM: u8 = 0x01;
-pub const CLIP_LOCK_WHEEL: u8 = 0x02;
-pub const CLIP_LOCK_BUTTONS: u8 = 0x04;
-pub const CLIP_LOCK_KEYS: u8 = 0x08;
-pub const CLIP_LOCK_MEDIA: u8 = 0x10;
-pub const CLIP_LOCK_PAD_BUTTONS: u8 = 0x20;
-pub const CLIP_LOCK_PAD_AXES: u8 = 0x40;
-/// The pad's motion axes and its fingers.
-pub const CLIP_LOCK_PAD_MOTION: u8 = 0x80;
+/// Autolock scope bits (`CLIP_SET(AUTOLOCK)` value): groups the clip auto-locks (0 = none).
+pub const CLIP_LOCK_AIM: u16 = 0x0001;
+pub const CLIP_LOCK_WHEEL: u16 = 0x0002;
+pub const CLIP_LOCK_BUTTONS: u16 = 0x0004;
+pub const CLIP_LOCK_KEYS: u16 = 0x0008;
+pub const CLIP_LOCK_MEDIA: u16 = 0x0010;
+pub const CLIP_LOCK_PAD_BUTTONS: u16 = 0x0020;
+pub const CLIP_LOCK_PAD_AXES: u16 = 0x0040;
+pub const CLIP_LOCK_PAD_MOTION: u16 = 0x0080;
+pub const CLIP_LOCK_PAD_TOUCH: u16 = 0x0100;
+pub const CLIP_LOCK_PAD_OUTPUTS: u16 = 0x0200;
+pub const CLIP_LOCK_KEY_LIGHTS: u16 = 0x0400;
 /// Trigger binding class/id wildcards: any class, any usage within a class.
 pub const CLIP_COND_ANY_CLASS: u8 = 0xFF;
 pub const CLIP_COND_ANY_ID: u16 = 0xFFFF;
@@ -345,8 +346,8 @@ pub const PKT_MATCH_MAX: usize = 16;
 /// Max `match`/`mask` bytes one rewrite rule compares.
 pub const REWRITE_MATCH_MAX: usize = PKT_MATCH_MAX;
 
-// `TRANSFORM` op byte (§3.15).
-// `sclass`/`dclass` are `LOCK`'s classes and `CLS_KEY_LIGHT`.
+// `TRANSFORM` op byte.
+// `sclass`/`dclass` are `LOCK`'s classes.
 pub const TF_REMAP: u8 = 0;
 /// Two remaps, one each way.
 pub const TF_SWAP: u8 = 1;
@@ -441,7 +442,7 @@ pub const PAD_EFFECT_BYTES: usize = 11;
 
 /// `RATE` flag: estimator window full (same source as [`H_RATE_CONFIDENT`], §4.5).
 pub const RATE_CONFIDENT: u8 = 0x01;
-/// `RATE` flag: the active input is change-driven (a keyboard, media keys or a pad that reports on
+/// `RATE` flag: the active input is change-driven (a keyboard, media keys or a controller that reports on
 /// change); no continuous cadence, so only the poll period applies.
 pub const RATE_CHANGE_DRIVEN: u8 = 0x02;
 
@@ -455,9 +456,10 @@ pub const LOG_VERBOSE: u8 = 4;
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameType {
-    /// `MOVE`: a mouse axis by a delta, or a game pad control to a value, motion-tagged (PC->box).
+    /// `MOVE`: a mouse axis by a delta, or a controller's axis or finger to a value, motion-tagged (PC->box).
     Move = 0x01,
-    /// `INJECT`: set a momentary-usage override (button, key, media, pad button or pad finger), class-tagged (PC->box).
+    /// `INJECT`: set a momentary-usage override (button, key, media, controller button or finger),
+    /// class-tagged (PC->box).
     Inject = 0x03,
     /// `RESET`: clear all injection (PC->box).
     Reset = 0x04,
@@ -487,7 +489,7 @@ pub enum FrameType {
     ClipAppend = 0x12,
     /// `CLIP_CTRL`: a clip engine verb (PC->box).
     ClipCtrl = 0x13,
-    /// `CLIP_SET`: a clip scalar setting `[id][value]` (autolock/loop/retain/ride) (PC->box).
+    /// `CLIP_SET`: a clip scalar setting `[id][value u16]` (autolock/loop/retain/ride) (PC->box).
     ClipSet = 0x14,
     /// `CLIP_TRIGGER`: add/remove a clip trigger (PC->box).
     ClipTrigger = 0x15,
@@ -509,7 +511,7 @@ pub enum FrameType {
     Transform = 0x1E,
     /// `OUTPUT`: set or release a motor, trigger effect or light, fire-and-forget (PC->box).
     Output = 0x1F,
-    /// `PAD_EVENT`: one unsolicited game pad value event (box->PC).
+    /// `PAD_EVENT`: one unsolicited controller value event (box->PC).
     PadEvent = 0x20,
 }
 

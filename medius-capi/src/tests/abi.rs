@@ -1948,11 +1948,8 @@ fn clip_control_parity() {
         |dev| unsafe {
             let mut clip: *mut MediusClip = ptr::null_mut();
             assert_eq!(medius_device_clip(dev, &mut clip), MediusStatus::Ok);
-            let scope = [MediusBlanket::Aim as u8, MediusBlanket::Buttons as u8];
-            assert_eq!(
-                medius_clip_set_autolock(clip, scope.as_ptr(), scope.len()),
-                MediusStatus::Ok
-            );
+            let scope = 1 << MediusBlanket::Aim as u16 | 1 << MediusBlanket::Buttons as u16;
+            assert_eq!(medius_clip_set_autolock(clip, scope), MediusStatus::Ok);
             assert_eq!(medius_clip_set_loop(clip, 1), MediusStatus::Ok);
             assert_eq!(medius_clip_set_retain(clip, 1), MediusStatus::Ok);
             assert_eq!(medius_clip_set_ride(clip, 1), MediusStatus::Ok);
@@ -2485,7 +2482,7 @@ fn a_clip_read_back_is_defined_in_every_byte() {
     let rows = packet_rows();
     unsafe {
         (*mock).inner.set_clip_settings(medius::ClipSettings {
-            autolock: vec![medius::Blanket::Aim],
+            autolock: vec![medius::Blanket::Aim, medius::Blanket::KeyLights],
             packet_triggers: vec![rows[2].0.clone()],
             ..Default::default()
         });
@@ -2511,10 +2508,11 @@ fn a_clip_read_back_is_defined_in_every_byte() {
     let settings = config(0xAA);
     assert_eq!(settings, config(0x55));
     assert_eq!(settings, config(0xAA));
+    assert_eq!(settings[..2], [0x01, 0x04]);
     let packets = offset_of!(MediusClipSettings, packet_triggers);
     let packet_entry = size_of::<MediusClipPacketTrigger>();
-    // The padding: after `ride`, inside the first packet trigger, and after `packet_n`.
-    for pad in [5, packets + 1, packets + 9, 391] {
+    // The padding: inside the first packet trigger, and after `packet_n`.
+    for pad in [packets + 1, packets + 9, 391] {
         assert_eq!(settings[pad], 0, "settings byte {pad}");
     }
     assert_eq!(settings[offset_of!(MediusClipSettings, packet_n)], 1);
@@ -3531,10 +3529,10 @@ fn the_clip_packet_trigger_layout_is_the_one_the_header_declares() {
     assert_eq!(offset_of!(MediusClipTriggers, entries), 4);
     assert_eq!(size_of::<MediusClipTriggers>(), 516);
     assert_eq!(offset_of!(MediusClipSettings, autolock_bits), 0);
-    assert_eq!(offset_of!(MediusClipSettings, loop_), 1);
-    assert_eq!(offset_of!(MediusClipSettings, retain), 2);
-    assert_eq!(offset_of!(MediusClipSettings, finalized), 3);
-    assert_eq!(offset_of!(MediusClipSettings, ride), 4);
+    assert_eq!(offset_of!(MediusClipSettings, loop_), 2);
+    assert_eq!(offset_of!(MediusClipSettings, retain), 3);
+    assert_eq!(offset_of!(MediusClipSettings, finalized), 4);
+    assert_eq!(offset_of!(MediusClipSettings, ride), 5);
     assert_eq!(offset_of!(MediusClipSettings, packet_triggers), 6);
     assert_eq!(offset_of!(MediusClipSettings, packet_n), 390);
     assert_eq!(size_of::<MediusClipSettings>(), 392);
@@ -4262,7 +4260,7 @@ fn every_enum_byte_on_the_boundary_is_refused_rather_than_materialized() {
             )
         }),
         ("clip autolock group", unsafe {
-            medius_clip_set_autolock(clip, [BAD].as_ptr(), 1)
+            medius_clip_set_autolock(clip, 1 << 11)
         }),
         ("clip unbind edge", unsafe {
             medius_clip_unbind(clip, trigger.on, BAD)

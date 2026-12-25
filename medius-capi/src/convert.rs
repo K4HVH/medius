@@ -290,7 +290,8 @@ pub(crate) fn blanket_from_c(v: u8) -> Option<Blanket> {
         6 => Blanket::PadAxes,
         7 => Blanket::PadMotion,
         8 => Blanket::PadTouch,
-        9 => Blanket::PadMotors,
+        9 => Blanket::PadOutputs,
+        10 => Blanket::KeyLights,
         _ => return None,
     })
 }
@@ -308,7 +309,7 @@ impl From<MediusLogLevel> for LogLevel {
 }
 
 // `MediusLockTarget` to [`LockTarget`]; `None` for a `kind` no constant names, a `Usage` target
-// whose id does not fit its class, or a pad control's id no constant names.
+// whose id does not fit its class, or a controller id no constant names.
 pub(crate) fn lock_target_to_medius(v: MediusLockTarget) -> Option<LockTarget> {
     Some(match v.kind {
         0 => LockTarget::Axis(Axis::X),
@@ -322,12 +323,13 @@ pub(crate) fn lock_target_to_medius(v: MediusLockTarget) -> Option<LockTarget> {
         8 => LockTarget::PadHaptic(PadHaptic::from_u16(v.id)?),
         9 => LockTarget::PadTouchAxis(PadTouchAxis::from_u16(v.id)?),
         10 => LockTarget::PadLight(PadLight::from_u16(v.id)?),
+        11 => LockTarget::PadEffect(pad_trigger_from_c(v.id)?),
         _ => return None,
     })
 }
 
-// `MediusUsage` to a [`Usage`]; `None` for an unnamed `kind`, a button/key id above 255, a pad button or
-// finger no constant names, or a keyboard light outside the LED usages.
+// `MediusUsage` to a [`Usage`]; `None` for an unnamed `kind`, a button/key id above 255, a controller button
+// or finger no constant names, or a keyboard light outside the LED usages.
 pub(crate) fn input_to_medius(v: MediusUsage) -> Option<Usage> {
     Some(match Class::from_u8(v.kind)? {
         Class::Button => Usage::from(Button::from_id(u8::try_from(v.id).ok()?)),
@@ -356,6 +358,7 @@ fn lock_target_to_c(t: LockTarget) -> MediusLockTarget {
         LockTarget::PadHaptic(h) => pad_target(MediusLockTargetKind::PadHaptic, h.as_u16()),
         LockTarget::PadTouchAxis(a) => pad_target(MediusLockTargetKind::PadTouchAxis, a.as_u16()),
         LockTarget::PadLight(l) => pad_target(MediusLockTargetKind::PadLight, l.as_u16()),
+        LockTarget::PadEffect(t) => pad_target(MediusLockTargetKind::PadEffect, t as u16),
     }
 }
 
@@ -1249,11 +1252,11 @@ fn write_clip_packet_trigger(c: &mut MediusClipPacketTrigger, e: &ClipPacketTrig
 }
 
 // Write `s` to `*out`, which must be valid for one `MediusClipSettings` write: autolock as a
-// `CLIP_LOCK_*` bitmask, packet triggers into their fixed array. A slot past `packet_n` reads zero.
+// bitmask, packet triggers into their fixed array. A slot past `packet_n` reads zero.
 pub(crate) unsafe fn clip_settings_to_c(s: &medius::ClipSettings, out: *mut MediusClipSettings) {
     unsafe { std::ptr::write_bytes(out, 0, 1) };
     let c = unsafe { &mut *out };
-    c.autolock_bits = s.autolock.iter().fold(0u8, |m, b| m | blanket_bit(*b));
+    c.autolock_bits = s.autolock.iter().fold(0, |m, &b| m | blanket_bit(b));
     c.loop_ = b(s.loop_);
     c.retain = b(s.retain);
     c.finalized = b(s.finalized);
@@ -1285,19 +1288,29 @@ pub(crate) fn clip_action_to_c(a: medius::ClipAction) -> u8 {
     a as u8
 }
 
-/// A blanket group's `CLIP_LOCK_*` scope bit; 0 for the group a clip can't auto-lock.
-fn blanket_bit(b: Blanket) -> u8 {
-    match b {
-        Blanket::Aim => 0x01,
-        Blanket::Wheel => 0x02,
-        Blanket::Buttons => 0x04,
-        Blanket::Keys => 0x08,
-        Blanket::Media => 0x10,
-        Blanket::PadButtons => 0x20,
-        Blanket::PadAxes => 0x40,
-        Blanket::PadMotion | Blanket::PadTouch => 0x80,
-        Blanket::PadMotors => 0,
-    }
+fn blanket_bit(b: Blanket) -> u16 {
+    let bit = match b {
+        Blanket::Aim => MediusBlanket::Aim,
+        Blanket::Wheel => MediusBlanket::Wheel,
+        Blanket::Buttons => MediusBlanket::Buttons,
+        Blanket::Keys => MediusBlanket::Keys,
+        Blanket::Media => MediusBlanket::Media,
+        Blanket::PadButtons => MediusBlanket::PadButtons,
+        Blanket::PadAxes => MediusBlanket::PadAxes,
+        Blanket::PadMotion => MediusBlanket::PadMotion,
+        Blanket::PadTouch => MediusBlanket::PadTouch,
+        Blanket::PadOutputs => MediusBlanket::PadOutputs,
+        Blanket::KeyLights => MediusBlanket::KeyLights,
+    };
+    1 << bit as u16
+}
+
+/// The groups of a scope of `1 << MEDIUS_BLANKET_*` bits, or `None` with a bit no group has.
+pub(crate) fn blankets_from_bits(bits: u16) -> Option<Vec<Blanket>> {
+    (0..16)
+        .filter(|i| bits >> i & 1 != 0)
+        .map(blanket_from_c)
+        .collect()
 }
 
 fn bus_event_kind_from_c(v: u16) -> Option<BusEventKind> {
@@ -1416,13 +1429,11 @@ pub(crate) fn clip_settings_from_c(c: &MediusClipSettings) -> medius::ClipSettin
             })
         })
         .collect();
-    let autolock = Blanket::ALL
-        .iter()
-        .copied()
-        .filter(|&b| c.autolock_bits & blanket_bit(b) != 0)
-        .collect();
     medius::ClipSettings {
-        autolock,
+        autolock: (0..16)
+            .filter(|i| c.autolock_bits >> i & 1 != 0)
+            .filter_map(blanket_from_c)
+            .collect(),
         loop_: c.loop_ != 0,
         retain: c.retain != 0,
         finalized: c.finalized != 0,

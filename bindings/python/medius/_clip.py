@@ -32,6 +32,7 @@ from ._types import (
     _output_value,
     _u8,
     _u16,
+    blanket_bits,
     clip_packet_trigger_to_c,
     clip_settings_from_c,
     clip_status_from_c,
@@ -196,7 +197,7 @@ class ClipBuilder(Handle):
     ) -> "ClipBuilder":
         """A general content frame, everything in it emitted on the same frame: motion, wheel and pan
         deltas, `(Usage, Action)` edges, `(ep, direction, bytes)` raw reports, `(ep, setup)` or
-        `(ep, setup, out_bytes)` transfers, pad `moves` (`Motion.stick` and the rest, see
+        `(ep, setup, out_bytes)` transfers, controller `moves` (`Motion.stick` and the rest, see
         `move_stick`) and `(target, value)` outputs (see `output`), whose value `None` gives the output
         back to the game."""
         lib = _native.lib
@@ -244,7 +245,7 @@ class ClipHandle(Handle):
     session.
 
     A trigger runs a clip verb on the box with no host round trip. There are two kinds. A
-    `ClipTrigger` (`bind`) fires on a native control, what the game sends a pad, a keyboard's light or
+    `ClipTrigger` (`bind`) fires on a native control, what the game sends a controller, a keyboard's light or
     a bus event; `Device.query_clip_triggers` reads them back. A `ClipPacketTrigger` (`bind_packet`)
     fires on a packet crossing a traffic surface; `query_config` reads them back. `clear_triggers`
     removes both.
@@ -261,11 +262,10 @@ class ClipHandle(Handle):
         check(self._call(lambda c: builder._call(lambda b: _native.lib.medius_clip_append(c, b))))
 
     def set_autolock(self, scope: Optional[Sequence[Blanket]] = None):
-        """Auto-lock these input groups while the clip plays (clip-owned, released on stop). The box reads the scope as playback starts. `Blanket.PAD_MOTORS` raises `AutolockBlanketError`."""
-        groups = [int(_enum(b, Blanket, "scope")) for b in (scope or [])]
-        arr = (_native.u8 * len(groups))(*groups)
-        ptr = ctypes.cast(arr, ctypes.POINTER(_native.u8)) if groups else ctypes.POINTER(_native.u8)()
-        check(self._call(_native.lib.medius_clip_set_autolock, ptr, len(groups)))
+        """Auto-lock these groups while the clip plays (clip-owned, released on stop). The box reads the
+        scope as playback starts."""
+        bits = blanket_bits(scope or [], "scope")
+        check(self._call(_native.lib.medius_clip_set_autolock, bits))
 
     def set_loop(self, on: bool):
         """Loop playback at the clip end (retained mode only)."""
@@ -288,8 +288,6 @@ class ClipHandle(Handle):
         message says why:
 
         - a number with no `level`, or a `level` on a usage or bus event;
-        - `Edge.BOTH` on anything but a usage;
-        - any edge but `Edge.PRESS` on a mouse axis;
         - `consume` on a bus event;
         - `once_per_run` on anything but a mouse axis.
 

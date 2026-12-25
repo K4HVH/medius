@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import operator
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import List, NamedTuple, Optional, Tuple, Union
@@ -88,14 +87,6 @@ def _enum(value, kind, what):
         raise ValueError(f"{what} must be a {kind.__name__}, got {value!r}") from None
 
 
-def _index(value, what) -> int:
-    """`value` as an int, or TypeError: a float read as one turns 0.5 of a stick into 0."""
-    try:
-        return operator.index(value)
-    except TypeError:
-        raise TypeError(f"{what} must be an int, got {value!r}") from None
-
-
 def _u8(value, what):
     v = int(value)
     if not 0 <= v <= 0xFF:
@@ -125,14 +116,14 @@ def _i16(value, what):
 
 
 def _i32(value, what):
-    v = _index(value, what)
+    v = int(value)
     if not -0x80000000 <= v <= 0x7FFFFFFF:
         raise ValueError(f"{what} must be -2147483648..2147483647, got {value!r}")
     return v
 
 
 def _finger_at(x, y):
-    return _u16(_index(x, "x"), "x"), _u16(_index(y, "y"), "y")
+    return _u16(x, "x"), _u16(y, "y")
 
 
 def _as_bytes(data, what) -> bytes:
@@ -196,9 +187,12 @@ def _as_usage(
 
 def _as_lock_target(field) -> "LockTarget":
     """A `LockTarget`, an `Axis` / `PadAxis` / `PadMotion` / `PadMotor` / `PadHaptic` /
-    `PadTouchAxis` / `PadLight`, or a usage as `_as_usage` takes one, as a `LockTarget`."""
+    `PadTouchAxis` / `PadLight` / `PadOutput`, or a usage as `_as_usage` takes one, as a
+    `LockTarget`."""
     if isinstance(field, LockTarget):
         return field
+    if isinstance(field, PadOutput):
+        return LockTarget.pad_output(field)
     if isinstance(field, Axis):
         return LockTarget.axis(field)
     if isinstance(field, PadAxis):
@@ -307,7 +301,7 @@ class Health:
     patch_on: bool = False
     #: The transform table is non-empty.
     transform_on: bool = False
-    #: A game pad is attached: on a dongle, a pad is connected to it. True beside `mouse_attached` or
+    #: A controller is attached: on a dongle, a controller is connected to it. True beside `mouse_attached` or
     #: `kbd_attached` on a device with both.
     pad_attached: bool = False
 
@@ -356,22 +350,22 @@ class KbdCaps:
 
 @dataclass
 class PadCaps:
-    """The cloned game pad's capabilities. Each mask holds one bit per wire id.
+    """The cloned controller's capabilities. Each mask holds one bit per wire id.
 
-    The fields read the same while a dongle has no pad connected; `Health.pad_attached` says whether
+    The fields read the same while a dongle has no controller connected; `Health.pad_attached` says whether
     one is.
     """
 
     kind: PadKind = PadKind.NONE
-    #: `PadButton` ids the pad has.
+    #: `PadButton` ids the controller has.
     buttons: int = 0
-    #: `PadAxis` ids the pad has.
+    #: `PadAxis` ids the controller has.
     axes: int = 0
-    #: `PadMotion` ids the pad has.
+    #: `PadMotion` ids the controller has.
     motion: int = 0
-    #: `PadTouch` ids the pad has.
+    #: `PadTouch` ids the controller has.
     touch: int = 0
-    #: `PadOutput` ids the pad has.
+    #: `PadOutput` ids the controller has.
     outputs: int = 0
 
     def has_button(self, button: PadButton) -> bool:
@@ -405,7 +399,7 @@ class Caps:
         return bool(_native.lib.medius_caps_has_keyboard(caps_to_c(self)))
 
     def has_pad(self) -> bool:
-        """Whether the clone has a game pad, on a keyboard that also presents one too."""
+        """Whether the clone has a controller, on a keyboard that also presents one too."""
         return bool(_native.lib.medius_caps_has_pad(caps_to_c(self)))
 
     def is_composite(self) -> bool:
@@ -441,7 +435,7 @@ class Stats:
     link_rx_drops: int
     host_rx_drops: int
     relay_drops: int
-    #: Times the box released host-set session state. A pad connecting after the box discarded a press,
+    #: Times the box released host-set session state. A controller connecting after the box discarded a press,
     #: move or output for want of one counts too. Wraps, so compare for inequality.
     session: int = 0
     #: Restarts of the host chip since the device chip booted.
@@ -460,9 +454,12 @@ class LockEntry:
     scale reverses what it keeps. A momentary usage carries one bit, so the box stores a block or a
     pass and never reports a value between.
 
+    `direction` is `Direction.BOTH` where the two fixed directions hold one scale and the relative pair
+    passes.
+
     This is the figure the box applies, which can differ from the one sent. In
     `BearingMode.VECTOR` one relative scale (the lower of X's and Y's) governs both axes, and both
-    relative entries carry it. Each stick of a pad does the same.
+    relative entries carry it. Each stick of a controller does the same.
     """
 
     target: "LockTarget"
@@ -485,8 +482,7 @@ class Locks:
 
     def is_locked(self, target: "LockTarget", direction) -> bool:
         """Whether the target is blocked outright on that direction; a direction weighed between
-        block and pass is not locked. `Direction.BOTH` asks about the two fixed signs only, or the
-        positive one alone on a trigger, motor or haptic actuator, which has no negative side; ask
+        block and pass is not locked. `Direction.BOTH` asks about the two fixed signs only; ask
         about a relative one by name.
         """
         c = locks_to_c(self)
@@ -700,11 +696,11 @@ class PatchSet:
 
 @dataclass
 class Transform:
-    """One transform (§3.15): `op` gives the `source` control to the `dest` control.
+    """One transform: `op` gives the `source` control to the `dest` control.
 
-    What it does depends on the kind of control at each end. A switch is down or up (a button, key,
-    media usage, finger or keyboard light), motion is a mouse axis, and a value is a pad control with
-    a number (a stick axis, trigger, motion axis, finger axis, motor, or the mute or guide light).
+    What it does depends on the kind of control at each end. A switch is down or up: a button, key,
+    media usage, finger or keyboard light. Motion is a mouse axis. A value is any other
+    `LockTargetKind`, by the number given there.
 
     ======  ============================  ========================  ===================================
     Source  To a switch                   To a value                To motion
@@ -714,6 +710,15 @@ class Transform:
     Motion  one press per `level` counts  counts a second x factor  source x factor
     ======  ============================  ========================  ===================================
 
+    A swap runs both ways. `level` is for the way that ends at a switch, and `amount` for the way that
+    ends at a value or motion. Between a value and motion, the way back takes the factor's inverse;
+    between two values or two mouse axes, both ways take the factor.
+
+    A trigger effect keeps the game's zones and type at the strength given, or is feedback over the
+    whole pull where the game set none. A colour light keeps the game's colour at the brightness given,
+    or is white where the game's is black. Nothing sets the audio a haptic plays, so one is
+    only the source of a remap or copy.
+
     `source` and `dest` are a `LockTarget`, or what one names: a control enum's member or a `Usage`.
     Build with `remap`, `copy`, `swap`, or the constructor. To weigh or reverse a control in place, use
     `Device.scale`::
@@ -722,16 +727,17 @@ class Transform:
         Transform.remap(PadAxis.LEFT_X, PadButton.DPAD_LEFT, level=-16000)  # half left presses the D-pad
         Transform.remap(Key.W, PadAxis.LEFT_Y, amount=-32768)               # W pushes the stick up
         Transform.copy(PadAxis.LEFT_Y, PadAxis.RIGHT_Y, factor=-0.5)        # half as far, reversed
+        Transform.swap(PadAxis.RIGHT_X, Axis.X, factor=0.05)                # stick to mouse, and back
     """
 
     op: TransformOp
     source: "LockTarget"
     dest: "LockTarget"
     #: Level a value is past, or the counts for each press, with a sign: 16000 is 16000 and up, -16000
-    #: is -16000 and down. 0 where the pair takes none.
+    #: is -16000 and down. 0 where no way ends at a switch from a number.
     level: int = 0
-    #: What a switch gives, or a factor in 65536ths; 0 where the pair takes none. `None` is a factor of
-    #: 1, or 0 for a pair without one.
+    #: What a switch gives, or a factor in 65536ths; 0 where every way ends at a switch. `None` is a
+    #: factor of 1 where neither end is a switch, and otherwise 0.
     amount: Optional[int] = None
 
     def __post_init__(self) -> None:
@@ -777,15 +783,20 @@ class Transform:
 
     @classmethod
     def swap(
-        cls, a, b, amount: Optional[int] = None, factor: Optional[float] = None
+        cls,
+        a,
+        b,
+        level: int = 0,
+        amount: Optional[int] = None,
+        factor: Optional[float] = None,
     ) -> "Transform":
-        """Exchange two controls of one kind."""
-        return cls._build(TransformOp.SWAP, a, b, 0, amount, factor)
+        """Exchange two controls; the rest is as `remap`."""
+        return cls._build(TransformOp.SWAP, a, b, level, amount, factor)
 
 
 @dataclass
 class Transforms:
-    """Decoded RESP(TRANSFORMS) (§4.18): the transform table as the entries that rebuild it.
+    """Decoded RESP(TRANSFORMS): the transform table as the entries that rebuild it.
 
     Each reads the native value, and what several give one control adds up, so their order doesn't
     matter. ``table_full``: the box refused an entry because its table was full; removing any entry
@@ -898,7 +909,7 @@ class MotionEvent:
 
 @dataclass
 class UsageSnapshot:
-    """A held-usage snapshot for one class: every held usage (button, key, media, pad button, pad
+    """A held-usage snapshot for one class: every held usage (button, key, media, controller button,
     finger or lit keyboard light) that the stream watches. Any change in the class gives one, so a
     list can repeat.
 
@@ -924,7 +935,7 @@ class UsageSnapshot:
 
 @dataclass(frozen=True)
 class Touch:
-    """A finger's position across a game pad's touchpad."""
+    """A finger's position across a controller's touchpad."""
 
     #: 0 at the left edge, 65535 at the right.
     x: int = 0
@@ -946,7 +957,7 @@ class Rgb(NamedTuple):
 
 @dataclass
 class PadAxisEvent:
-    """A game pad's sticks and triggers. Carries all six; an axis the pad lacks reads 0."""
+    """A controller's sticks and triggers. Carries all six; an axis the controller lacks reads 0."""
 
     #: Left stick X (right positive).
     left_x: int = 0
@@ -964,8 +975,8 @@ class PadAxisEvent:
 
 @dataclass
 class PadMotionEvent:
-    """A game pad's gyro, in thousandths of a degree a second, and accelerometer, in millionths of
-    g. Carries all six; an axis the pad lacks reads 0."""
+    """A controller's gyro, in thousandths of a degree a second, and accelerometer, in millionths of
+    g. Carries all six; an axis the controller lacks reads 0."""
 
     gyro_x: int = 0
     gyro_y: int = 0
@@ -977,11 +988,11 @@ class PadMotionEvent:
 
 @dataclass
 class PadTouchEvent:
-    """A finger on a game pad's touchpad. A finger landing or lifting raises a `UsageSnapshot` as
+    """A finger on a controller's touchpad. A finger landing or lifting raises a `UsageSnapshot` as
     well."""
 
     finger: PadTouch
-    #: Whether the finger is on the pad.
+    #: Whether the finger is on the touchpad.
     down: bool
     #: Its position, or its last one once it lifts.
     at: Touch = field(default_factory=Touch)
@@ -1075,30 +1086,27 @@ def _output_value(value) -> "_native.MediusOutputValue":
         return lib.medius_output_value_effect(
             _native.MediusTriggerEffect(
                 int(_enum(value.kind, PadEffectKind, "kind")),
-                *(
-                    _u8(_index(getattr(value, what), what), what)
-                    for what in ("start", "end", "strength", "hz")
-                ),
+                *(_u8(getattr(value, what), what) for what in ("start", "end", "strength", "hz")),
             )
         )
     if isinstance(value, (tuple, list)) and len(value) == 3:
-        return lib.medius_output_value_colour(*(_u8(_index(v, "colour"), "colour") for v in value))
+        return lib.medius_output_value_colour(*(_u8(v, "colour") for v in value))
     try:
-        level = operator.index(value)
+        level = _i32(value, "value")
     except TypeError:
         raise TypeError(
-            f"expected an int, a bool, an Rgb or a TriggerEffect, got {value!r}"
+            f"expected a number, a bool, an Rgb or a TriggerEffect, got {value!r}"
         ) from None
-    return lib.medius_output_value_level(_i32(level, "value"))
+    return lib.medius_output_value_level(level)
 
 
 @dataclass
 class PadOutputEvent:
-    """An output as the game set it on a game pad, before a lock, a transform or `Device.output` changes
+    """An output as the game set it on a controller, before a lock, a transform or `Device.output` changes
     it."""
 
     output: PadOutput
-    #: A motor's level (0 to 65535), a haptic actuator's loudest sample since the event before (0 to
+    #: A motor's level (0 to 65535), a haptic's loudest sample since the event before (0 to
     #: 32768), the player lights (one bit a light), the mute light (0 off, 1 on, 2 pulsing), or the
     #: guide light's brightness; 0 for any other output.
     level: int = 0
@@ -1265,7 +1273,7 @@ class RecordedFrame:
 
 
 class Usage:
-    """A momentary usage (button, key, media, pad button, pad finger or keyboard light). Build with
+    """A momentary usage (button, key, media, controller button, finger or keyboard light). Build with
     `Usage.button`/`key`/`media`/`pad_button`/`pad_touch`/`key_light`, or from a class and an id with
     `Usage.new`."""
 
@@ -1276,7 +1284,7 @@ class Usage:
     def new(cls, kind: Class, id: int) -> "Usage":
         """The usage of a class with this id. In a clip trigger, an id of 0xFFFF is any usage of the
         class."""
-        return cls(_native.MediusUsage(int(_enum(kind, Class, "kind")), _u16(_index(id, "id"), "id")))
+        return cls(_native.MediusUsage(int(_enum(kind, Class, "kind")), _u16(id, "id")))
 
     @staticmethod
     def _id(value, kind, check, what) -> int:
@@ -1304,12 +1312,12 @@ class Usage:
 
     @classmethod
     def pad_touch(cls, finger) -> "Usage":
-        """A finger's contact with a game pad's touchpad."""
+        """A finger's contact with a controller's touchpad."""
         return cls(_native.lib.medius_usage_pad_touch(_enum(finger, PadTouch, "finger")))
 
     @classmethod
     def key_light(cls, light) -> "Usage":
-        """A keyboard's light, for catch, transforms and clip triggers."""
+        """A keyboard's light, lit or dark."""
         return cls(_native.lib.medius_usage_key_light(_enum(light, KeyLight, "light")))
 
     @property
@@ -1338,8 +1346,8 @@ class Usage:
 
 class Motion:
     """What `Device.move_axis` moves: a mouse axis by a delta (`Motion.cursor`, `wheel` and `pan`), or
-    a game pad control to a value that stays until the next move of it (`Motion.stick`, `trigger`,
-    `gyro`, `accel` and `finger`)."""
+    a controller's axis or finger to a value that stays until its next move (`Motion.stick`,
+    `trigger`, `gyro`, `accel` and `finger`)."""
 
     def __init__(self, c):
         self._c = c
@@ -1401,10 +1409,10 @@ class Motion:
 
 
 class LockTarget:
-    """A lock or transform target: an axis (`LockTarget.x/y/wheel/pan`), a momentary usage
-    (`LockTarget.usage`), or a game pad control that carries a value
-    (`LockTarget.pad_axis/pad_motion/pad_motor/pad_haptic`, and for a transform
-    `pad_touch_axis/pad_light`)."""
+    """What a lock weighs, or one end of a transform: a mouse axis (`LockTarget.x/y/wheel/pan`), a
+    momentary usage (`LockTarget.usage`), or anything on a controller that has a number
+    (`LockTarget.pad_axis/pad_motion/pad_touch_axis/pad_output`). `LockTargetKind` gives each one's
+    range."""
 
     def __init__(self, c):
         self._c = c
@@ -1456,39 +1464,56 @@ class LockTarget:
 
     @classmethod
     def key_light(cls, light) -> "LockTarget":
-        """A keyboard's light. For transforms only."""
+        """A keyboard's light, lit or dark."""
         return cls.usage(Usage.key_light(light))
 
     @classmethod
     def pad_axis(cls, axis) -> "LockTarget":
-        """A game pad's stick axis or trigger."""
+        """A controller's stick axis or trigger."""
         return cls(_native.lib.medius_lock_target_pad_axis(_enum(axis, PadAxis, "axis")))
 
     @classmethod
     def pad_motion(cls, axis) -> "LockTarget":
-        """A game pad's gyro or accelerometer axis."""
+        """A controller's gyro or accelerometer axis."""
         return cls(_native.lib.medius_lock_target_pad_motion(_enum(axis, PadMotion, "axis")))
 
     @classmethod
-    def pad_motor(cls, motor) -> "LockTarget":
-        """A game pad's motor: the level the game set."""
-        return cls(_native.lib.medius_lock_target_pad_motor(_enum(motor, PadMotor, "motor")))
-
-    @classmethod
-    def pad_haptic(cls, haptic) -> "LockTarget":
-        """A game pad's haptic actuator: each audio sample the game sent it. For locks only."""
-        return cls(_native.lib.medius_lock_target_pad_haptic(_enum(haptic, PadHaptic, "haptic")))
-
-    @classmethod
     def pad_touch_axis(cls, axis) -> "LockTarget":
-        """One axis of a finger's position. For transforms only."""
+        """One axis of a finger's position."""
         return cls(
             _native.lib.medius_lock_target_pad_touch_axis(_enum(axis, PadTouchAxis, "axis"))
         )
 
     @classmethod
+    def pad_output(cls, output) -> "LockTarget":
+        """What the game sends a controller, from a `PadOutput`."""
+        output = _pad_output(output)
+        if output <= PadOutput.MOTOR_RIGHT_TRIGGER:
+            return cls.pad_motor(int(output))
+        if output <= PadOutput.HAPTIC_RIGHT:
+            return cls.pad_haptic(int(output))
+        if output <= PadOutput.EFFECT_RIGHT:
+            return cls.pad_effect(output - PadOutput.EFFECT_LEFT)
+        return cls.pad_light(int(output))
+
+    @classmethod
+    def pad_motor(cls, motor) -> "LockTarget":
+        """A controller's motor."""
+        return cls(_native.lib.medius_lock_target_pad_motor(_enum(motor, PadMotor, "motor")))
+
+    @classmethod
+    def pad_haptic(cls, haptic) -> "LockTarget":
+        """A controller's haptic."""
+        return cls(_native.lib.medius_lock_target_pad_haptic(_enum(haptic, PadHaptic, "haptic")))
+
+    @classmethod
+    def pad_effect(cls, trigger) -> "LockTarget":
+        """The effect on a controller's trigger, from a `PadTrigger`."""
+        return cls(_native.lib.medius_lock_target_pad_effect(_enum(trigger, PadTrigger, "trigger")))
+
+    @classmethod
     def pad_light(cls, light) -> "LockTarget":
-        """A game pad's light. For transforms only, which take `PadLight.MUTE` and `PadLight.GUIDE`."""
+        """A controller's light."""
         return cls(_native.lib.medius_lock_target_pad_light(_enum(light, PadLight, "light")))
 
     @property
@@ -1505,8 +1530,11 @@ class LockTarget:
     @property
     def pad(
         self,
-    ) -> Optional[Union[PadAxis, PadMotion, PadMotor, PadHaptic, PadTouchAxis, PadLight]]:
-        """The pad control, when `kind` is one of the `PAD_*` kinds; `None` for any other kind."""
+    ) -> Optional[
+        Union[PadAxis, PadMotion, PadMotor, PadHaptic, PadTouchAxis, PadLight, PadTrigger]
+    ]:
+        """The controller's control, when `kind` is one of the `PAD_*` kinds, with a `PadTrigger` for an
+        effect; `None` for any other kind."""
         control = {
             LockTargetKind.PAD_AXIS: PadAxis,
             LockTargetKind.PAD_MOTION: PadMotion,
@@ -1514,6 +1542,7 @@ class LockTarget:
             LockTargetKind.PAD_HAPTIC: PadHaptic,
             LockTargetKind.PAD_TOUCH_AXIS: PadTouchAxis,
             LockTargetKind.PAD_LIGHT: PadLight,
+            LockTargetKind.PAD_EFFECT: PadTrigger,
         }.get(self.kind)
         return control(self._c.id) if control else None
 
@@ -1540,7 +1569,7 @@ class ClipSource:
 
     @classmethod
     def usage(cls, usage: "Usage") -> "ClipSource":
-        """A native button, key, media usage, pad button or pad finger, or a keyboard's light."""
+        """A native button, key, media usage, controller button or finger, or a keyboard's light."""
         return cls(_native.lib.medius_clip_source_usage(_as_usage(usage)._c))
 
     @classmethod
@@ -1567,7 +1596,7 @@ class ClipSource:
 
     @classmethod
     def pad_output(cls, output: Union[PadOutput, PadMotor, PadHaptic, PadLight]) -> "ClipSource":
-        """What the game sends a pad: a motor's level, an actuator's loudest sample, an effect's
+        """What the game sends a controller: a motor's level, a haptic's loudest sample, an effect's
         strength, the brightest of a colour's red, green and blue, the player lights' mask, the mute
         light's mode or the guide light's brightness."""
         return cls(_native.lib.medius_clip_source_pad_output(_pad_output(output)))
@@ -1654,7 +1683,7 @@ class CatchFilter:
 
     @classmethod
     def watch(cls, usage) -> "CatchFilter":
-        """One momentary usage (button, key, media, pad button, pad finger or keyboard light). A
+        """One momentary usage (button, key, media, controller button, finger or keyboard light). A
         finger's events carry its position as well as its contact."""
         return cls(_native.lib.medius_catch_filter_watch(_as_usage(usage)._c))
 
@@ -1679,31 +1708,38 @@ class CatchFilter:
 
     @classmethod
     def watch_pad_axis(cls, axis: PadAxis) -> "CatchFilter":
-        """One stick axis or trigger of a game pad."""
+        """One stick axis or trigger of a controller."""
         return cls(
             _native.lib.medius_catch_filter_watch_pad_axis(int(_enum(axis, PadAxis, "axis")))
         )
 
     @classmethod
     def watch_pad_axes(cls) -> "CatchFilter":
-        """Every stick axis and trigger of a game pad."""
+        """Every stick axis and trigger of a controller."""
         return cls(_native.lib.medius_catch_filter_watch_pad_axes())
 
     @classmethod
-    def watch_pad_motion(cls) -> "CatchFilter":
-        """A game pad's gyro and accelerometer, on every native report that carries them."""
-        return cls(_native.lib.medius_catch_filter_watch_pad_motion())
+    def watch_pad_motion(cls, axis: PadMotion) -> "CatchFilter":
+        """One gyro or accelerometer axis of a controller, as it changes."""
+        return cls(
+            _native.lib.medius_catch_filter_watch_pad_motion(int(_enum(axis, PadMotion, "axis")))
+        )
+
+    @classmethod
+    def watch_pad_motions(cls) -> "CatchFilter":
+        """A controller's whole gyro and accelerometer, on every native report that carries them."""
+        return cls(_native.lib.medius_catch_filter_watch_pad_motions())
 
     @classmethod
     def watch_pad_output(
         cls, output: Union[PadOutput, PadMotor, PadHaptic, PadLight]
     ) -> "CatchFilter":
-        """One thing the game sends a pad: a motor, haptic actuator, trigger effect or light."""
+        """One thing the game sends a controller: a motor, haptic, trigger effect or light."""
         return cls(_native.lib.medius_catch_filter_watch_pad_output(int(_pad_output(output))))
 
     @classmethod
     def watch_pad_outputs(cls) -> "CatchFilter":
-        """Everything the game sends a pad."""
+        """Everything the game sends a controller."""
         return cls(_native.lib.medius_catch_filter_watch_pad_outputs())
 
     @classmethod
@@ -1741,7 +1777,10 @@ class CatchFilter:
         return cls(_native.lib.medius_catch_filter_everything())
 
     def with_direction(self, direction: Direction) -> "CatchFilter":
-        """A copy restricted to one direction, sign or edge."""
+        """A copy restricted to one direction, sign or edge.
+
+        On a stick, trigger, motion axis or output, `POSITIVE` takes each event with the value above 0,
+        and the one that takes it back to 0 or below. `NEGATIVE` is the same below 0."""
         return CatchFilter(
             _native.lib.medius_catch_filter_with_direction(
                 self._c, int(_enum(direction, Direction, "direction"))
@@ -1818,7 +1857,7 @@ class CatchFilter:
 
 @dataclass(frozen=True)
 class InputEvent:
-    """One decoded input event: a press or release edge, a motion report, or a game pad's values."""
+    """One decoded input event: a press or release edge, a motion report, or a controller's values."""
 
     kind: InputKind
     #: When the report arrived, or the box sent the starting state, in the `clock` chip's microseconds.
@@ -2372,8 +2411,8 @@ class ClipStatus:
     xfer_errs: int
     #: Raw reports and transfers discarded with the imperfect-clone opt-in off.
     gated: int
-    #: Buttons, keys, media, pad buttons and pad fingers the clip holds down. The pad controls it
-    #: moved and the outputs it set aren't listed.
+    #: Buttons, keys, media, controller buttons and fingers the clip holds down. The controller
+    #: values and outputs it set aren't listed.
     held: List["Usage"] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -2437,12 +2476,12 @@ class ClipTrigger:
     """
 
     on: "ClipSource"
-    #: A bus event takes `Edge.PRESS` or `Edge.RELEASE`, which do the same.
+    #: A mouse axis or a bus event has one edge: any value names it, and it reads back as `Edge.PRESS`.
     edge: Edge
     action: ClipAction
-    #: Hide the control until it's released or comes back from the level. A pad output or a keyboard's
-    #: light is hidden from the real device, anything else from the game PC. It does nothing with
-    #: `Edge.RELEASE`, and a bus event doesn't take it.
+    #: Hide the control until it's released or comes back from the level. A controller output or a
+    #: keyboard's light is hidden from the real device, anything else from the game PC. It does nothing
+    #: with `Edge.RELEASE`, and a bus event doesn't take it.
     consume: bool = False
     #: The level a number goes past, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0
     #: for a usage or a bus event.
@@ -2528,17 +2567,11 @@ class ClipSettings:
     packet_triggers: List[ClipPacketTrigger] = field(default_factory=list)
 
 
-_BLANKET_BITS = [
-    (0x01, Blanket.AIM),
-    (0x02, Blanket.WHEEL),
-    (0x04, Blanket.BUTTONS),
-    (0x08, Blanket.KEYS),
-    (0x10, Blanket.MEDIA),
-    (0x20, Blanket.PAD_BUTTONS),
-    (0x40, Blanket.PAD_AXES),
-    (0x80, Blanket.PAD_MOTION),
-    (0x80, Blanket.PAD_TOUCH),
-]
+def blanket_bits(groups, name) -> int:
+    bits = 0
+    for b in groups:
+        bits |= 1 << _enum(b, Blanket, name)
+    return bits
 
 
 def _clip_packet_key_to_c(t) -> "_native.MediusClipPacketTrigger":
@@ -2621,9 +2654,8 @@ def clip_triggers_to_c(triggers) -> "_native.MediusClipTriggers":
 def clip_settings_from_c(c) -> ClipSettings:
     packet_n = min(int(c.packet_n), _native.MEDIUS_CLIP_PKT_TRIG_MAX)
     packet_triggers = [clip_packet_trigger_from_c(c.packet_triggers[i]) for i in range(packet_n)]
-    autolock = [b for (m, b) in _BLANKET_BITS if c.autolock_bits & m]
     return ClipSettings(
-        autolock,
+        [b for b in Blanket if c.autolock_bits >> b & 1],
         bool(c.loop_),
         bool(c.retain),
         bool(c.finalized),
@@ -2634,12 +2666,7 @@ def clip_settings_from_c(c) -> ClipSettings:
 
 def clip_settings_to_c(s) -> "_native.MediusClipSettings":
     c = _native.MediusClipSettings()
-    bit = {b: m for (m, b) in _BLANKET_BITS}
-    for b in s.autolock:
-        b = _enum(b, Blanket, "autolock")
-        if b not in bit:
-            raise ValueError(f"a clip can't auto-lock {b.name}")
-        c.autolock_bits |= bit[b]
+    c.autolock_bits = blanket_bits(s.autolock, "autolock")
     c.loop_ = 1 if s.loop else 0
     c.retain = 1 if s.retain else 0
     c.finalized = 1 if s.finalized else 0

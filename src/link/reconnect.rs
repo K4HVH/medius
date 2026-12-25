@@ -317,7 +317,7 @@ pub(crate) fn reapply_locked(
         write_frame(transport, write_lock, counters, seq, ty, payload)
     };
     send_let_gos(desired, send)?;
-    // Ahead of the injects, or a pad finger goes down before its position is set.
+    // Ahead of the injects, or a finger goes down before its position is set.
     for mut payload in moves {
         payload.push(MV_F_NOW);
         send(FrameType::Move, &payload)?;

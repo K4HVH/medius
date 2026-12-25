@@ -1,14 +1,14 @@
-//! Game pads and outputs (§3.1, §3.16, §3.17, §4.19): every sample message in `tests/vectors/pad_v12.json`
-//! against the encoder or decoder that handles it, and the host-side state behind pad moves, outputs and
-//! the pad locks.
+//! Controllers and outputs: every sample message in `tests/vectors/pad_v12.json` against the encoder or
+//! decoder that handles it, and the host-side state behind controller moves, outputs and the controller
+//! locks.
 
 use serde_json::Value;
 
 use crate::link::reconcile::DesiredState;
 use crate::protocol::{FrameType, Resp, parse_resp};
 use crate::types::{
-    Blanket, CatchClass, Class, Direction, LockScope, LockTarget, Motion, PadAxis, PadButton,
-    PadMotor, PadStick, PadTouch, Usage,
+    Blanket, CatchClass, Class, Direction, LockScope, LockTarget, Motion, PadButton, PadMotor,
+    PadStick, PadTouch, Usage,
 };
 
 fn vectors(list: &str) -> Vec<Value> {
@@ -132,7 +132,7 @@ fn every_reply_sample_decodes_to_its_fields() {
                     .map(|u| usage(&u["class"], &u["id"]))
                     .collect();
                 assert_eq!(c.held, held, "{name}");
-                assert_eq!(n("autolock"), 0xE0, "{name}");
+                assert_eq!(n("autolock"), 0x1E0, "{name}");
                 let pads = [
                     Blanket::PadButtons,
                     Blanket::PadAxes,
@@ -169,7 +169,7 @@ fn every_reply_sample_decodes_to_its_fields() {
             other => panic!("{name}: {other:?}"),
         }
     }
-    assert_eq!(seen, 18);
+    assert_eq!(seen, 19);
 }
 
 #[test]
@@ -247,23 +247,6 @@ fn an_unsent_move_or_output_leaves_the_one_before_it_unless_it_let_go() {
     }
 }
 
-// A trigger has no negative slot, so a lock on it recorded with one would outlive its unlock.
-#[test]
-fn a_one_sided_control_is_idle_once_its_positive_side_is_unlocked() {
-    for target in [
-        LockTarget::PadAxis(PadAxis::LeftTrigger),
-        PadMotor::Low.into(),
-        crate::PadHaptic::Left.into(),
-    ] {
-        let (class, id) = target.class_id();
-        let mut d = DesiredState::default();
-        d.apply_lock((class, id, 0), 0);
-        assert_eq!(d.held_locks(), [((class, id, 1), 0)], "{target:?}");
-        d.apply_lock((class, id, 1), 100);
-        assert!(d.is_idle(), "{target:?}");
-    }
-}
-
 #[test]
 fn a_pad_axis_keeps_its_scale_and_a_pad_button_its_bit() {
     let mut d = DesiredState::default();
@@ -276,22 +259,27 @@ fn a_pad_axis_keeps_its_scale_and_a_pad_button_its_bit() {
     );
 }
 
+// Ids 0 and 1 of a touchpad are its fingers, down or up; 2 to 5 are their positions.
 #[test]
-fn a_pad_blanket_holds_the_controls_that_take_it() {
-    let ids = |d: &DesiredState| -> Vec<(u16, u8)> {
+fn a_controller_blanket_holds_every_control_that_takes_it() {
+    let held = |class, dir, scale| -> Vec<(u16, u8, i16)> {
+        let mut d = DesiredState::default();
+        d.apply_lock((class, 0xFFFF, dir), scale);
         let rows = d.held_locks();
-        rows.iter().map(|&((_, id, dir), _)| (id, dir)).collect()
+        rows.iter().map(|&((_, id, dir), s)| (id, dir, s)).collect()
     };
-    let mut d = DesiredState::default();
-    d.apply_lock((13, 0xFFFF, 2), 0);
-    assert_eq!(ids(&d), [(0, 2), (1, 2), (2, 2), (3, 2)]);
-
-    let mut d = DesiredState::default();
-    d.apply_lock((13, 0xFFFF, 4), 0);
-    assert_eq!(ids(&d), (0..6).map(|i| (i, 4)).collect::<Vec<_>>());
-    let mut d = DesiredState::default();
-    d.apply_lock((16, 0xFFFF, 4), 0);
-    assert!(d.is_idle());
+    let every = |ids: std::ops::Range<u16>, dir, scale| -> Vec<_> {
+        ids.map(|i| (i, dir, scale)).collect()
+    };
+    assert_eq!(held(13, 2, 0), every(0..6, 2, 0));
+    assert_eq!(held(16, 4, 40), every(0..12, 4, 40));
+    assert_eq!(held(17, 1, 40), every(1..64, 1, 0));
+    assert_eq!(held(15, 3, 40), every(2..6, 3, 40));
+    assert_eq!(held(15, 0, -100), every(2..6, 0, -100));
+    assert_eq!(
+        held(15, 0, 50),
+        [every(0..2, 0, 0), every(2..6, 0, 50)].concat()
+    );
 
     let mut d = DesiredState::default();
     d.apply_lock((12, 0xFFFF, 0), 0);
@@ -313,9 +301,9 @@ fn a_move_or_output_never_sent_is_not_held() {
 #[test]
 fn a_blanket_replaces_nothing_it_skips() {
     let mut d = DesiredState::default();
-    d.apply_lock((13, 4, 1), 50);
-    d.apply_lock((13, 0xFFFF, 0), -100);
-    assert_eq!(d.held_locks().last(), Some(&((13, 4, 1), 50)));
+    d.apply_lock((15, 0, 1), 0);
+    d.apply_lock((15, 0xFFFF, 0), -100);
+    assert_eq!(d.held_locks()[0], ((15, 0, 1), 0));
 }
 
 #[cfg(feature = "mock")]
@@ -327,9 +315,9 @@ mod with_mock {
     use crate::tests::started;
     use crate::{
         Action, Axis, BusEventKind, CLIP_MOVES_MAX, CatchEvent, CatchFilter, ClipAction,
-        ClipBuilder, ClipFrame, ClipSource, ClipTrigger, Device, Edge, Error, Input, Key, KeyLight,
-        MockBox, MoveTiming, OutputTarget, OutputValue, PadAxisEvent, PadCaps, PadEffectKind,
-        PadHaptic, PadKind, PadLight, PadMotion, PadOutput, PadOutputValue, PadTouchAxis,
+        ClipBuilder, ClipFrame, ClipSource, ClipTrigger, Device, Edge, Error, Input, KbdCaps, Key,
+        KeyLight, MockBox, MoveTiming, OutputTarget, OutputValue, PadAxis, PadAxisEvent, PadCaps,
+        PadEffectKind, PadKind, PadLight, PadMotion, PadOutput, PadOutputValue, PadTouchAxis,
         PadTrigger, PendingMotion, Rgb, Touch, Transform, TransformOp, TriggerEffect,
     };
 
@@ -430,7 +418,8 @@ mod with_mock {
             13 => Blanket::PadAxes,
             14 => Blanket::PadMotion,
             15 => Blanket::PadTouch,
-            16 => Blanket::PadMotors,
+            16 => Blanket::PadOutputs,
+            17 => Blanket::KeyLights,
             c => panic!("class {c}"),
         }
     }
@@ -504,7 +493,13 @@ mod with_mock {
             (12, true) => CatchFilter::watch_class(Class::PadButton),
             (17, true) => CatchFilter::watch_class(Class::KeyLight),
             (13, true) => CatchFilter::watch_pad_axes(),
-            (14, true) => CatchFilter::watch_pad_motion(),
+            (13, false) => {
+                CatchFilter::watch_pad_axis(PadAxis::from_u16(int(&f["id"]) as u16).unwrap())
+            }
+            (14, true) => CatchFilter::watch_pad_motions(),
+            (14, false) => {
+                CatchFilter::watch_pad_motion(PadMotion::from_u16(int(&f["id"]) as u16).unwrap())
+            }
             (16, true) => CatchFilter::watch_pad_outputs(),
             (16, false) => {
                 CatchFilter::watch_pad_output(PadOutput::from_u16(int(&f["id"]) as u16).unwrap())
@@ -578,8 +573,14 @@ mod with_mock {
                 FrameType::ClipAppend => dev.clip().append(&clip_of(&f["entries"])).unwrap(),
                 FrameType::ClipSet => {
                     let scope: &[Blanket] = match int(&f["value"]) {
-                        0xE0 => &[Blanket::PadButtons, Blanket::PadAxes, Blanket::PadTouch],
-                        0xFF => Blanket::ALL,
+                        0x1E0 => &[
+                            Blanket::PadButtons,
+                            Blanket::PadAxes,
+                            Blanket::PadMotion,
+                            Blanket::PadTouch,
+                        ],
+                        0x600 => &[Blanket::PadOutputs, Blanket::KeyLights],
+                        0x7FF => Blanket::ALL,
                         other => panic!("{name}: scope {other}"),
                     };
                     dev.clip().set_autolock(scope).unwrap();
@@ -615,7 +616,7 @@ mod with_mock {
             assert_eq!(sent(&mock, ty), [want], "{name}");
             drop(open_stream);
         }
-        assert_eq!(seen, 111);
+        assert_eq!(seen, 130);
     }
 
     #[test]
@@ -800,7 +801,7 @@ mod with_mock {
             assert_eq!(mock.recorded(), 0, "{name}");
             assert!(dev.link.desired().lock().is_idle(), "{name}");
         }
-        assert_eq!(seen, 45);
+        assert_eq!(seen, 37);
     }
 
     #[test]
@@ -887,61 +888,36 @@ mod with_mock {
     #[test]
     fn each_refusal_names_its_fault() {
         let (_, dev) = open();
-        let lock = |t: LockTarget, d| dev.lock(t, d).unwrap_err();
-        assert!(matches!(
-            lock(PadAxis::LeftTrigger.into(), Direction::Negative),
-            Error::LockDirection {
-                what: "trigger",
-                ..
-            }
-        ));
-        assert!(matches!(
-            lock(PadMotor::Low.into(), Direction::Negative),
-            Error::LockDirection { what: "motor", .. }
-        ));
+        let light: Usage = KeyLight::CapsLock.into();
         for (target, message) in [
             (
-                LockTarget::from(PadHaptic::Left),
-                "With is measured against the bearing, which a motor or haptic actuator lock doesn't \
-                 have; use Both or Positive",
+                Usage::from(PadButton::South),
+                "With is measured against the bearing, which a controller button lock doesn't have; use \
+                 Both, Positive or Negative",
             ),
             (
-                PadButton::South.into(),
-                "With is measured against the bearing, which a pad button lock doesn't have; use Both, \
-                 Positive or Negative",
+                light,
+                "With is measured against the bearing, which a keyboard light lock doesn't have; use \
+                 Both, Positive or Negative",
             ),
         ] {
-            assert_eq!(lock(target, Direction::With).to_string(), message);
+            let got = dev.lock(target, Direction::With).unwrap_err();
+            assert_eq!(got.to_string(), message);
         }
         assert!(matches!(
-            dev.lock_all(Blanket::PadMotors, Direction::Negative),
-            Err(Error::LockDirection { .. })
+            dev.scale_all(Blanket::KeyLights, Direction::Both, -1),
+            Err(Error::LockScaleUsage { class: 17, .. })
         ));
-        assert!(matches!(
-            dev.scale_all(Blanket::PadMotors, Direction::Both, -1),
-            Err(Error::LockScaleUsage { class: 16, .. })
-        ));
-        let light: Usage = KeyLight::CapsLock.into();
         for got in [
             dev.press(light),
             dev.release(light),
             dev.force_release(light),
-            dev.lock(light, Direction::Both),
-            dev.lock(PadLight::Mute, Direction::Both),
-            dev.scale(PadTouchAxis::FirstX, Direction::Both, 50),
         ] {
             assert!(
                 matches!(got, Err(Error::UnsupportedControl { .. })),
                 "{got:?}"
             );
         }
-        assert!(matches!(
-            dev.clip()
-                .set_autolock(&[Blanket::PadAxes, Blanket::PadMotors]),
-            Err(Error::AutolockBlanket {
-                what: Blanket::PadMotors
-            })
-        ));
         let mut frame = ClipFrame::new();
         for _ in 0..=CLIP_MOVES_MAX {
             frame = frame.move_trigger(PadTrigger::Left, 1);
@@ -974,11 +950,11 @@ mod with_mock {
         assert_eq!(sent(&mock, FrameType::ClipAppend)[0].len(), len);
     }
 
-    // A finger goes down where the box last had its position.
+    // A finger with no position goes down at the centre, so one at 0, 0 is sent again too.
     #[test]
     fn a_reapply_sends_a_fingers_position_ahead_of_its_press() {
         let (mock, dev) = open();
-        dev.move_finger(PadTouch::First, 30000, 20000).unwrap();
+        dev.move_finger(PadTouch::First, 0, 0).unwrap();
         dev.press(PadTouch::First).unwrap();
         dev.lock(PadAxis::RightX, Direction::Both).unwrap();
         mock.clear_recorded();
@@ -987,7 +963,7 @@ mod with_mock {
         assert_eq!(order, [FrameType::Move, FrameType::Inject, FrameType::Lock]);
     }
 
-    // A pad control keeps the last value it was sent, so a reapply has no ride to wait for.
+    // A controller's axis keeps the last value it was sent, so a reapply has no ride to wait for.
     #[test]
     fn a_reapply_repeats_each_move_at_once_and_each_output() {
         let (mock, dev) = open();
@@ -1059,13 +1035,12 @@ mod with_mock {
     #[test]
     fn a_one_axis_stream_takes_the_first_event_then_each_change_of_its_axis() {
         let (mock, dev) = open();
-        let gyro_z = CatchFilter::from_wire(14, PadMotion::GyroZ.as_u16(), 0, 0).unwrap();
         // The box starts a stream with where the axes are, and with nothing for motion.
         let one = |f| started(&dev, [f]);
         let right_x = one(CatchFilter::watch_pad_axis(PadAxis::RightX));
-        let gyro_z = one(gyro_z);
+        let gyro_z = one(CatchFilter::watch_pad_motion(PadMotion::GyroZ));
         let every_axis = one(CatchFilter::watch_pad_axes());
-        let every_motion = one(CatchFilter::watch_pad_motion());
+        let every_motion = one(CatchFilter::watch_pad_motions());
         let push = |ts_us, left_x, right_x| {
             mock.push_pad_axes(
                 0,
@@ -1126,6 +1101,124 @@ mod with_mock {
     }
 
     #[test]
+    fn a_one_sided_stream_starts_with_the_state_of_a_control_at_rest() {
+        let (_mock, dev) = open();
+        for (filter, d) in [
+            (CatchFilter::watch_pad_axes(), Direction::Positive),
+            (CatchFilter::watch(PadTouch::First), Direction::PRESS),
+        ] {
+            let stream = dev.catch_events([filter.with_direction(d)]).unwrap();
+            dev.query_stats().unwrap(); // replied to after the states
+            let values = stream
+                .try_iter()
+                .filter(|e| !matches!(e, CatchEvent::Usages(_)))
+                .count();
+            assert_eq!(values, 1, "{filter:?}");
+        }
+    }
+
+    // `Positive` takes an event above 0 and the one that leaves, `Negative` the same below 0. A motor gives no
+    // starting state until the game sets it, so its first event is one.
+    #[test]
+    fn a_one_sided_stream_takes_its_side_and_the_event_that_leaves_it() {
+        let (mock, dev) = open();
+        let side = |f: CatchFilter, d| started(&dev, [f.with_direction(d)]);
+        let (up, down) = (Direction::Positive, Direction::Negative);
+        let left_x = CatchFilter::watch_pad_axis(PadAxis::LeftX);
+        let gyro_x = CatchFilter::watch_pad_motion(PadMotion::GyroX);
+        let low = CatchFilter::watch_pad_output(PadOutput::MotorLow);
+        let finger = CatchFilter::watch(PadTouch::First);
+        let streams = [
+            (side(left_x, up), &[1, 2, 5, 6][..]),
+            (side(left_x, down), &[2, 3]),
+            (side(CatchFilter::watch_pad_axes(), up), &[1, 2, 3, 4, 5, 6]),
+            (side(CatchFilter::watch_pad_axes(), down), &[2, 3]),
+            (side(gyro_x, up), &[1, 2, 5, 6]),
+            (side(gyro_x, down), &[2, 3]),
+            (side(CatchFilter::watch_pad_motions(), down), &[2, 3]),
+            (side(low, up), &[1, 2, 5, 6]),
+            (side(low, down), &[1]),
+            (side(CatchFilter::watch_pad_outputs(), up), &[1, 2, 5, 6]),
+            (side(finger, up), &[1, 5]),
+            (side(finger, down), &[2, 6]),
+        ];
+        let clock = crate::ClockDomain::HostChip;
+        // The right trigger moves at 3 and 4, where the stick isn't above 0.
+        for (ts_us, left_x, right_trigger) in [
+            (1u32, 7i16, 0u16),
+            (2, -4, 0),
+            (3, 0, 5),
+            (4, 0, 0),
+            (5, 3, 0),
+            (6, 0, 0),
+            (7, 0, 0),
+        ] {
+            mock.push_pad_axes(
+                0,
+                PadAxisEvent {
+                    ts_us,
+                    clock,
+                    left_x,
+                    left_y: 0,
+                    right_x: 0,
+                    right_y: 0,
+                    left_trigger: 0,
+                    right_trigger,
+                },
+            );
+            mock.push_pad_motion(
+                0,
+                crate::PadMotionEvent {
+                    ts_us,
+                    clock,
+                    gyro_x: left_x.into(),
+                    gyro_y: 0,
+                    gyro_z: 0,
+                    accel_x: 0,
+                    accel_y: 0,
+                    accel_z: 0,
+                },
+            );
+            mock.push_pad_output(
+                0,
+                crate::PadOutputEvent {
+                    ts_us,
+                    clock: crate::ClockDomain::DeviceChip,
+                    value: PadOutputValue::Motor {
+                        motor: PadMotor::Low,
+                        level: left_x.max(0) as u16,
+                        duration: None,
+                    },
+                },
+            );
+            mock.push_pad_touch(
+                0,
+                crate::PadTouchEvent {
+                    ts_us,
+                    clock,
+                    finger: PadTouch::First,
+                    down: left_x > 0,
+                    at: Touch::at(ts_us as u16, 0),
+                },
+            );
+        }
+        dev.query_stats().unwrap(); // replied to after the events
+        for (i, (stream, want)) in streams.iter().enumerate() {
+            let mut got = Vec::new();
+            while let Some(e) = stream.try_recv() {
+                got.push(match e {
+                    CatchEvent::PadAxes(p) => p.ts_us,
+                    CatchEvent::PadMotion(p) => p.ts_us,
+                    CatchEvent::PadOutput(p) => p.ts_us,
+                    CatchEvent::PadTouch(p) => p.ts_us,
+                    other => panic!("{other:?}"),
+                });
+            }
+            assert_eq!(got, *want, "stream {i}");
+        }
+    }
+
+    #[test]
     fn an_input_stream_decodes_pad_buttons_fingers_and_values() {
         let (mock, dev) = open();
         assert!(matches!(
@@ -1171,33 +1264,54 @@ mod with_mock {
     }
 
     #[test]
-    fn a_pad_lock_reads_back_control_by_control() {
-        let (_, dev) = open();
+    fn a_controller_lock_reads_back_control_by_control() {
+        let mock = MockBox::new()
+            .with_pad_caps(every_control())
+            .with_kbd_caps(KbdCaps {
+                n_keys: 255,
+                lights: 1 << 2,
+                ..KbdCaps::default()
+            });
+        let dev = Device::with_mock(mock);
         dev.lock_all(Blanket::PadAxes, Direction::Both).unwrap();
-        let l = dev.query_locks().unwrap();
-        assert_eq!(l.entries().len(), 4 * 2 + 2);
-        for axis in PadAxis::ALL {
-            assert!(l.is_locked(*axis, Direction::Both), "{axis:?}");
-        }
-        dev.unlock(PadAxis::LeftTrigger, Direction::Both).unwrap();
-        assert!(matches!(
-            dev.scale(PadMotor::Low, Direction::Against, 40),
-            Err(crate::Error::RelativeDirection { .. })
-        ));
+        let rows = |dev: &Device| -> Vec<(u8, u16, u8, i16)> {
+            let l = dev.query_locks().unwrap();
+            l.entries()
+                .iter()
+                .map(|e| {
+                    let (class, id) = match e.scope {
+                        LockScope::Target(t) => t.class_id(),
+                        LockScope::Blanket(c) => (c.as_u8(), 0xFFFF),
+                    };
+                    (class, id, e.direction.as_u8(), e.scale)
+                })
+                .collect()
+        };
+        let every: Vec<_> = (0..6).map(|i| (13, i, 0, 0)).collect();
+        assert_eq!(rows(&dev), every);
+        dev.unlock_all(Blanket::PadAxes, Direction::Both).unwrap();
+
         dev.scale(PadMotor::Low, Direction::Both, 40).unwrap();
+        dev.scale(PadOutput::EffectRight, Direction::Against, -50)
+            .unwrap();
+        dev.scale(PadTouchAxis::SecondY, Direction::Negative, -100)
+            .unwrap();
+        dev.scale(PadTouch::Second, Direction::Both, 99).unwrap();
+        dev.lock_all(Blanket::KeyLights, Direction::PRESS).unwrap();
         dev.lock(PadButton::South, Direction::PRESS).unwrap();
         dev.lock(Key::A, Direction::PRESS).unwrap();
-        let l = dev.query_locks().unwrap();
-        assert!(!l.is_locked(PadAxis::LeftTrigger, Direction::Both));
-        // Granular keys come last, after the pad classes in the box's order.
-        let tail: Vec<(u8, u16)> = l.entries()[9..]
-            .iter()
-            .map(|e| match e.scope {
-                LockScope::Target(t) => t.class_id(),
-                LockScope::Blanket(c) => (c.as_u8(), 0xFFFF),
-            })
-            .collect();
-        assert_eq!(tail, [(16, 0), (12, 0), (1, 4)]);
+        assert_eq!(
+            rows(&dev),
+            [
+                (17, 2, 1, 0),
+                (15, 1, 0, 0),
+                (15, 5, 2, -100),
+                (16, 0, 0, 40),
+                (16, 7, 4, -50),
+                (12, 0, 1, 0),
+                (1, 4, 1, 0),
+            ]
+        );
     }
 
     #[test]
@@ -1222,7 +1336,7 @@ mod with_mock {
         let dev = Device::with_mock(mock);
         dev.lock_all(Blanket::PadButtons, Direction::Both).unwrap();
         dev.lock_all(Blanket::PadMotion, Direction::Both).unwrap();
-        assert_eq!(dev.query_locks().unwrap().entries().len(), 2);
+        assert_eq!(dev.query_locks().unwrap().entries().len(), 1);
         dev.transform_remap(PadButton::South, PadButton::Guide)
             .unwrap();
         dev.transform_swap(PadAxis::LeftX, PadAxis::RightX).unwrap();

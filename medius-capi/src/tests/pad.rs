@@ -1,4 +1,4 @@
-//! Game pads across the C ABI: each sample message in `tests/vectors/pad_v12.json` sent, read back or
+//! Controllers across the C ABI: each sample message in `tests/vectors/pad_v12.json` sent, read back or
 //! caught through C, with the crate's decoder as the reference.
 
 use std::ptr;
@@ -142,6 +142,7 @@ fn lock_target(class: &Value, id: &Value) -> MediusLockTarget {
         15 => medius_lock_target_pad_touch_axis(id),
         16 if id < 4 => medius_lock_target_pad_motor(id),
         16 if id < 6 => medius_lock_target_pad_haptic(id),
+        16 if id < 8 => medius_lock_target_pad_effect(id - 6),
         16 => medius_lock_target_pad_light(id),
         17 => medius_lock_target_usage(medius_usage_key_light(id)),
         c => panic!("class {c}"),
@@ -151,7 +152,9 @@ fn lock_target(class: &Value, id: &Value) -> MediusLockTarget {
 fn catch_filter(f: &Value) -> MediusCatchFilter {
     let filter = match (int(&f["class"]), int(&f["id"]) == 0xFFFF) {
         (13, true) => medius_catch_filter_watch_pad_axes(),
-        (14, true) => medius_catch_filter_watch_pad_motion(),
+        (13, false) => medius_catch_filter_watch_pad_axis(byte(&f["id"])),
+        (14, true) => medius_catch_filter_watch_pad_motions(),
+        (14, false) => medius_catch_filter_watch_pad_motion(byte(&f["id"])),
         (16, true) => medius_catch_filter_watch_pad_outputs(),
         (16, false) => medius_catch_filter_watch_pad_output(byte(&f["id"])),
         (_, true) => medius_catch_filter_watch_class(byte(&f["class"])),
@@ -255,14 +258,7 @@ unsafe fn send(dev: *mut MediusDevice, clip: *mut MediusClip, op: u8, f: &Value)
                 medius_clip_builder_free(builder);
                 status
             }
-            0x14 => {
-                let scope: Vec<u8> = match int(&f["value"]) {
-                    0xE0 => (5..9).collect(),
-                    0xFF => (0..9).collect(),
-                    other => panic!("scope {other}"),
-                };
-                medius_clip_set_autolock(clip, scope.as_ptr(), scope.len())
-            }
+            0x14 => medius_clip_set_autolock(clip, int(&f["value"]) as u16),
             0x15 => {
                 let (flags, edge) = (byte(&f["flags"]), byte(&f["edge"]));
                 let (on, level) = (clip_source(f), int(&f["level"]) as i32);
@@ -327,7 +323,7 @@ fn every_command_sample_is_what_the_c_abi_sends() {
             medius_mock_free(mock);
         }
     }
-    assert_eq!(seen, 111);
+    assert_eq!(seen, 130);
 }
 
 #[test]
@@ -546,6 +542,7 @@ fn a_pad_lock_reads_back_through_c() {
     let dev = mock_device(mock);
     let trigger = medius_lock_target_pad_axis(MediusPadAxis::LeftTrigger as u8);
     let haptic = medius_lock_target_pad_haptic(MediusPadHaptic::Right as u8);
+    let effect = medius_lock_target_pad_effect(MediusPadTrigger::Right as u8);
     let guide = medius_lock_target_usage(medius_usage_pad_button(MediusPadButton::Guide as u8));
     let both = MediusDirection::Both as u8;
     let mut locks: MediusLocks = unsafe { std::mem::zeroed() };
@@ -566,13 +563,25 @@ fn a_pad_lock_reads_back_through_c() {
             medius_device_scale(dev, haptic, both, 200),
             MediusStatus::Ok
         );
+        assert_eq!(
+            medius_device_scale(dev, effect, MediusDirection::Against as u8, -50),
+            MediusStatus::Ok
+        );
         assert_eq!(medius_device_lock(dev, guide, both), MediusStatus::Ok);
         assert_eq!(medius_device_query_locks(dev, &mut locks), MediusStatus::Ok);
-        assert_eq!(locks.n, 4);
-        assert_eq!(locks.entries[0].target, trigger);
-        assert_eq!(locks.entries[1].target, haptic);
-        assert_eq!(locks.entries[2].target, guide);
-        // A trigger has no negative side, so its positive entry alone locks it.
+        let rows: Vec<_> = locks.entries[..usize::from(locks.n)]
+            .iter()
+            .map(|e| (e.target, e.direction, e.scale))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (trigger, 0, 0),
+                (haptic, 0, 200),
+                (effect, 4, -50),
+                (guide, 0, 0),
+            ]
+        );
         assert!(medius_locks_is_locked(&locks, trigger, both));
         assert_eq!(medius_locks_scale_of(&locks, haptic, both), 200);
         let other = medius_lock_target_pad_axis(MediusPadAxis::RightTrigger as u8);
@@ -616,11 +625,10 @@ fn each_pad_refusal_has_its_own_status_and_sends_nothing() {
         consume: 0,
         once_per_run: 0,
     };
-    let motors = MediusBlanket::PadMotors as u8;
-    let (neg, both) = (MediusDirection::Negative as u8, MediusDirection::Both as u8);
+    let both = MediusDirection::Both as u8;
     let invalid = MediusStatus::ErrInvalidArg;
     assert_eq!(MediusStatus::ErrTransformValue as i32, 39);
-    assert_eq!(MediusStatus::ErrClipTrigger as i32, 42);
+    assert_eq!(MediusStatus::ErrClipTrigger as i32, 40);
     unsafe {
         for (what, status, want) in [
             (
@@ -649,7 +657,7 @@ fn each_pad_refusal_has_its_own_status_and_sends_nothing() {
                 invalid,
             ),
             (
-                "motion finger past the pad",
+                "motion finger past the touchpad",
                 medius_device_move_axis(dev, wide, 0, 0),
                 invalid,
             ),
@@ -704,11 +712,6 @@ fn each_pad_refusal_has_its_own_status_and_sends_nothing() {
                 invalid,
             ),
             (
-                "lock a light",
-                medius_device_lock(dev, medius_lock_target_usage(light), both),
-                invalid,
-            ),
-            (
                 "clip frame move id",
                 medius_clip_frame_move_stick(frame, 2, 1, 1),
                 invalid,
@@ -734,8 +737,8 @@ fn each_pad_refusal_has_its_own_status_and_sends_nothing() {
                 invalid,
             ),
             (
-                "transform a haptic actuator",
-                medius_device_transform_copy(dev, medius_lock_target_pad_haptic(4), trigger),
+                "transform to a haptic",
+                medius_device_transform_copy(dev, trigger, medius_lock_target_pad_haptic(4)),
                 MediusStatus::ErrTransformOpFields,
             ),
             (
@@ -784,20 +787,21 @@ fn each_pad_refusal_has_its_own_status_and_sends_nothing() {
                 invalid,
             ),
             (
-                "lock side",
-                medius_device_lock(dev, trigger, neg),
-                MediusStatus::ErrLockDirection,
+                "lock effect id",
+                medius_device_lock(dev, medius_lock_target_pad_effect(2), both),
+                invalid,
             ),
             (
-                "autolock motors",
-                medius_clip_set_autolock(clip, &motors, 1),
-                MediusStatus::ErrAutolockBlanket,
+                "lock light id",
+                medius_device_lock(dev, medius_lock_target_pad_light(7), both),
+                invalid,
             ),
         ] {
             assert_eq!(status, want, "{what}");
         }
         for f in [
             medius_catch_filter_watch_pad_axis(6),
+            medius_catch_filter_watch_pad_motion(6),
             medius_catch_filter_watch_pad_output(12),
         ] {
             let mut stream: *mut MediusEventStream = ptr::null_mut();
@@ -857,6 +861,7 @@ fn each_builder_call_makes_a_frame_with_that_alone() {
 #[test]
 fn a_transform_helper_sets_the_pair_s_default_and_reads_back_whole() {
     let stick = medius_lock_target_pad_axis(MediusPadAxis::LeftX as u8);
+    let trigger = medius_lock_target_pad_axis(MediusPadAxis::LeftTrigger as u8);
     let dpad = medius_lock_target_usage(medius_usage_pad_button(MediusPadButton::DpadLeft as u8));
     let key = medius_lock_target_usage(medius_usage_key(MEDIUS_KEY_W));
     let mouse = medius_lock_target_axis(MediusLockTargetKind::X as u8);
@@ -888,6 +893,17 @@ fn a_transform_helper_sets_the_pair_s_default_and_reads_back_whole() {
         (
             medius_transform_swap(dpad, key),
             transform(Swap, dpad, key, 0, 0),
+        ),
+        (
+            medius_transform_scaled(medius_transform_swap(trigger, mouse), 0.05),
+            transform(Swap, trigger, mouse, 0, 3277),
+        ),
+        (
+            medius_transform_amount(
+                medius_transform_past(medius_transform_swap(trigger, key), 16000),
+                7,
+            ),
+            transform(Swap, trigger, key, 16000, 7),
         ),
     ];
     let mock = medius_mock_new();

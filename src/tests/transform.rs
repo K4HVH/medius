@@ -1,10 +1,10 @@
-//! `TRANSFORM` (§3.15): payload bytes, op and control vocabulary, `RESP(TRANSFORMS)` decode, and the
+//! `TRANSFORM`: payload bytes, op and control vocabulary, `RESP(TRANSFORMS)` decode, and the
 //! MockBox round trip through the table lifecycle.
 
 use crate::protocol::command::transform_payload;
 use crate::protocol::{Resp, parse_resp};
 use crate::types::{
-    Axis, Button, Class, Key, KeyLight, LockTarget, PadAxis, PadHaptic, PadLight, PadMotor,
+    Axis, Button, Class, Key, KeyLight, LockTarget, PadAxis, PadHaptic, PadLight, PadTrigger,
     Transform, TransformOp, Usage,
 };
 
@@ -98,37 +98,28 @@ fn a_factor_is_in_65536ths() {
     );
 }
 
-// Every kind pairs with every other, and a swap takes two of one kind.
+// Any two different controls pair, but nothing sets the audio a haptic plays.
 #[test]
 fn transform_op_admits_mirrors_the_box() {
-    let switch: LockTarget = Button::new(6).into();
-    let motion: LockTarget = Axis::X.into();
-    let value: LockTarget = PadAxis::LeftX.into();
-    let kinds = [
-        (switch, KeyLight::CapsLock.into()),
-        (motion, Axis::Y.into()),
-        (value, PadMotor::Low.into()),
-    ];
-    for (i, (from, _)) in kinds.into_iter().enumerate() {
-        for (j, (_, to)) in kinds.into_iter().enumerate() {
-            assert!(TransformOp::Remap.admits(from, to), "{from:?} {to:?}");
-            assert!(TransformOp::Copy.admits(from, to), "{from:?} {to:?}");
-            assert_eq!(
-                TransformOp::Swap.admits(from, to),
-                i == j,
-                "{from:?} {to:?}"
-            );
-        }
-        assert!(!TransformOp::Remap.admits(from, from), "{from:?}");
-    }
-    // A colour holds more than one number, and an actuator plays audio.
-    for none in [
-        LockTarget::PadLight(PadLight::Colour),
+    let haptic: LockTarget = PadHaptic::Left.into();
+    let controls = [
+        Button::new(6).into(),
+        KeyLight::CapsLock.into(),
+        Axis::X.into(),
+        PadAxis::LeftX.into(),
+        LockTarget::PadEffect(PadTrigger::Right),
+        PadLight::Colour.into(),
         PadLight::Player.into(),
-        PadHaptic::Left.into(),
-    ] {
-        assert!(!TransformOp::Copy.admits(none, value), "{none:?}");
-        assert!(!TransformOp::Copy.admits(value, none), "{none:?}");
+        haptic,
+    ];
+    for op in [TransformOp::Remap, TransformOp::Swap, TransformOp::Copy] {
+        for from in controls {
+            for to in controls {
+                let refused =
+                    from == to || to == haptic || (op == TransformOp::Swap && from == haptic);
+                assert_eq!(op.admits(from, to), !refused, "{op:?} {from:?} {to:?}");
+            }
+        }
     }
 }
 
@@ -224,20 +215,40 @@ mod mock_roundtrip {
         assert_eq!(entries[0].source, LockTarget::Axis(Axis::Wheel));
     }
 
+    // A swap runs both ways, so it takes the level one way needs and the amount the other does.
     #[test]
-    fn op_class_pair_is_rejected_before_the_wire() {
-        let mock = MockBox::new();
+    fn a_swap_takes_what_each_way_needs() {
+        let mock = MockBox::new().with_pad_caps(PadCaps {
+            kind: PadKind::XInput,
+            buttons: 0x1,
+            axes: 0x3F,
+            ..PadCaps::default()
+        });
         let device = Device::with_mock(mock.clone());
-        // Only two controls of one kind exchange.
-        let bad = Transform::new(TransformOp::Swap, Axis::X, Button::LEFT);
-        assert!(matches!(
-            device.transform(&bad),
-            Err(Error::TransformOpFields { .. })
-        ));
-        assert!(
-            !mock.saw(FrameType::Transform),
-            "a refused op never reaches the wire"
-        );
+        for (a, b, takes_level, takes_amount) in [
+            (Button::LEFT.into(), Axis::X.into(), true, true),
+            (PadAxis::LeftX.into(), PadButton::South.into(), true, true),
+            (PadAxis::LeftX.into(), Axis::X.into(), false, true),
+            (Button::LEFT.into(), PadButton::South.into(), false, false),
+        ] {
+            let (a, b): (LockTarget, LockTarget) = (a, b);
+            for (level, amount) in [(0, 0), (0, 7), (5, 0), (5, 7)] {
+                mock.clear_recorded();
+                let t = Transform::swap(a, b).past(level).amount(amount);
+                let got = device.transform(&t);
+                if (level != 0, amount != 0) == (takes_level, takes_amount) {
+                    got.unwrap();
+                    assert_eq!(device.query_transforms().unwrap().entries, [t]);
+                    device.clear_transforms().unwrap();
+                } else {
+                    assert!(
+                        matches!(got, Err(Error::TransformValue { .. })),
+                        "{t:?}: {got:?}"
+                    );
+                    assert!(!mock.saw(FrameType::Transform), "{t:?}");
+                }
+            }
+        }
     }
 
     #[test]

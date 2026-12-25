@@ -84,7 +84,7 @@ class CaptureNotApplicableError(MediusError):
 
 
 class NotAnInputFilterError(MediusError):
-    """A traffic class, a keyboard's lights or what the game sends a pad, passed to `input_events`,
+    """A traffic class, a keyboard's lights or what the game sends a controller, passed to `input_events`,
     which decodes only input."""
 
 
@@ -101,7 +101,8 @@ class ReservedIdError(MediusError):
 
 
 class RelativeDirectionError(MediusError):
-    """`Direction.WITH` / `AGAINST` on a target with no bearing."""
+    """`Direction.WITH` / `AGAINST` on a momentary usage, a catch filter or a clip packet trigger, none
+    of which has a bearing."""
 
 
 class LockScaleRangeError(MediusError):
@@ -109,17 +110,7 @@ class LockScaleRangeError(MediusError):
 
 
 class LockScaleUsageError(MediusError):
-    """A negative (reversing) lock scale on anything but a mouse axis, stick axis or motion axis:
-    only those have two signs to reverse."""
-
-
-class LockDirectionError(MediusError):
-    """`Direction.NEGATIVE` on a trigger, motor or haptic actuator, whose value has no negative
-    side."""
-
-
-class AutolockBlanketError(MediusError):
-    """`Blanket.PAD_MOTORS` in a clip's auto-lock scope."""
+    """A negative (reversing) lock scale on a momentary usage, which has nothing to reverse."""
 
 
 class ImperfectRequiredError(MediusError):
@@ -148,13 +139,12 @@ class RewritePoolFullError(MediusError):
 
 
 class TransformOpFieldsError(MediusError):
-    """A transform with one control as both ends, a swap of two different kinds of control, or a control
-    a transform can't take."""
+    """A transform with one control as both ends, a transform to a haptic, or a swap with one:
+    nothing sets the audio a haptic plays."""
 
 
 class TransformValueError(MediusError):
-    """A transform with no `level` or `amount` where its pair needs one. A transform given one its pair
-    doesn't take raises this too."""
+    """A transform with no `level` or `amount` where it needs one, or with one where it takes none."""
 
 
 class TransformTableFullError(MediusError):
@@ -167,7 +157,7 @@ class RawDirectionError(MediusError):
 
 class ClipFrameCountError(MediusError):
     """A clip frame with more than `CLIP_EDGES_MAX` edges, `CLIP_RAW_MAX` raw reports, `CLIP_MOVES_MAX`
-    pad moves or `CLIP_OUTPUTS_MAX` outputs."""
+    controller moves or `CLIP_OUTPUTS_MAX` outputs."""
 
 
 class ClipFrameTooLongError(MediusError):
@@ -241,8 +231,6 @@ _STATUS_EXC = {
     Status.ERR_TRANSFER_REPLY_INCOMPLETE: TransferReplyIncompleteError,
     Status.ERR_PORT_BUSY: PortBusyError,
     Status.ERR_TRANSFORM_VALUE: TransformValueError,
-    Status.ERR_LOCK_DIRECTION: LockDirectionError,
-    Status.ERR_AUTOLOCK_BLANKET: AutolockBlanketError,
     Status.ERR_CLIP_TRIGGER: ClipTriggerError,
 }
 

@@ -92,7 +92,7 @@ pub unsafe extern "C" fn medius_mock_set_device_info(
     });
 }
 
-/// Set the mock's whole CAPS reply (mouse, keyboard and pad).
+/// Set the mock's whole CAPS reply (mouse, keyboard and controller).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_caps(mock: *mut MediusMockBox, value: MediusCaps) {
     with_mock(mock, |m| {
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn medius_mock_set_kbd_caps(mock: *mut MediusMockBox, valu
     });
 }
 
-/// Set only the pad part of the capabilities. A `kind` no `MEDIUS_PAD_KIND_*` constant names reads as
+/// Set only the controller part of the capabilities. A `kind` no `MEDIUS_PAD_KIND_*` constant names reads as
 /// `GENERIC`, as the wire decoder reads one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_pad_caps(mock: *mut MediusMockBox, value: MediusPadCaps) {

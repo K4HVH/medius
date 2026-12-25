@@ -12,7 +12,8 @@ pub fn move_payload(motion: Motion, flags: u8) -> Vec<u8> {
     v
 }
 
-/// `INJECT` (§3.2): `[class u8][id u16 LE][action u8]`; class 0 button / 1 key / 2 media / 12 pad button / 15 pad finger; tri-state action.
+/// `INJECT`: `[class u8][id u16 LE][action u8]`; class 0 button / 1 key / 2 media / 12 controller button / 15
+/// finger; tri-state action.
 pub fn inject_payload(class: u8, id: u16, action: u8) -> [u8; 4] {
     let u = id.to_le_bytes();
     [class, u[0], u[1], action]
@@ -95,9 +96,10 @@ pub fn clip_op_payload(op: u8) -> [u8; 1] {
     [op]
 }
 
-/// `CLIP_SET` (§3.11): `[id u8][value u8]`; an OPTION-shaped clip scalar setting (`CLIP_SET_*`).
-pub fn clip_set_payload(id: u8, value: u8) -> [u8; 2] {
-    [id, value]
+/// `CLIP_SET`: `[id u8][value u16 LE]`; a clip scalar setting (`CLIP_SET_*`).
+pub fn clip_set_payload(id: u8, value: u16) -> [u8; 3] {
+    let v = value.to_le_bytes();
+    [id, v[0], v[1]]
 }
 
 /// `CLIP_TRIGGER` (§3.11): `[class u8][id u16 LE][edge u8][action u8][flags u8]`, then `[level i32 LE]`

@@ -253,7 +253,7 @@ impl Device {
     /// [`Error::EmptySubscription`] for no filters, [`Error::CaptureNotApplicable`] for a
     /// [`Capture`](crate::Capture) on an input class, [`Error::RelativeDirection`] for a filter
     /// addressed [`With`](crate::Direction::With) or [`Against`](crate::Direction::Against),
-    /// [`Error::UnknownId`] for a pad button, finger or keyboard light with an id its class lacks, and
+    /// [`Error::UnknownId`] for a controller button, finger or keyboard light with an id its class lacks, and
     /// [`Error::CatchTableFull`] when the union with every other subscription in this process
     /// exceeds the box's table.
     pub fn catch_events(

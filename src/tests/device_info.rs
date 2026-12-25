@@ -72,7 +72,7 @@ fn decode_device_info_exact_bytes() {
     assert_eq!(format!("{h}"), "046D:C08B");
 }
 
-// A mouse's CAPS reply; the keyboard and pad fields read zero.
+// A mouse's CAPS reply; the keyboard and controller fields read zero.
 fn caps_reply(n_buttons: u8, axis_flags: u8, n_hid: u8) -> [u8; 29] {
     let mut p = [0; 29];
     p[..4].copy_from_slice(&[3, n_buttons, axis_flags, n_hid]);

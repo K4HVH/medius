@@ -1,17 +1,17 @@
-//! Game pad capabilities: the pad half of the unified `RESP(CAPS)` (§4.4).
+//! Controller capabilities: the controller half of the unified `RESP(CAPS)`.
 
 use crate::types::{PadAxis, PadButton, PadMotion, PadOutput, PadTouch};
 
-/// Kind of game pad the clone presents.
+/// Kind of controller the clone presents.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PadKind {
-    /// No pad.
+    /// No controller.
     #[default]
     None = 0,
-    /// Xbox One, Xbox Series and licensed pads.
+    /// Xbox One, Xbox Series and licensed controllers.
     Gip = 1,
-    /// Xbox 360, and pads in that mode.
+    /// Xbox 360, and controllers in that mode.
     XInput = 2,
     /// DualSense and DualSense Edge.
     DualSense = 3,
@@ -21,7 +21,7 @@ pub enum PadKind {
     SwitchPro = 5,
     /// Steam Controller, 2015 and 2026.
     Steam = 6,
-    /// A HID Joystick or Game Pad, its buttons numbered [`PadButton::N1`] on. A kind this build doesn't
+    /// A HID joystick or controller, its buttons numbered [`PadButton::N1`] on. A kind this build doesn't
     /// know reads as this too, so check [`PadCaps::has_button`] before using numbered buttons.
     Generic = 7,
 }
@@ -48,55 +48,55 @@ impl PadKind {
     }
 }
 
-/// Cloned game pad's capabilities; the pad half of [`Caps`](crate::Caps). Each mask holds one bit per
-/// wire id.
+/// Cloned controller's capabilities; the controller half of [`Caps`](crate::Caps). Each mask holds one bit
+/// per wire id.
 ///
-/// The fields read the same while a dongle has no pad connected;
+/// The fields read the same while a dongle has no controller connected;
 /// [`Health::pad_attached`](crate::Health::pad_attached) says whether one is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct PadCaps {
-    /// Kind of pad.
+    /// Kind of controller.
     pub kind: PadKind,
-    /// [`PadButton`] ids the pad has.
+    /// [`PadButton`] ids the controller has.
     pub buttons: u64,
-    /// [`PadAxis`] ids the pad has.
+    /// [`PadAxis`] ids the controller has.
     pub axes: u8,
-    /// [`PadMotion`] ids the pad has.
+    /// [`PadMotion`] ids the controller has.
     pub motion: u8,
-    /// [`PadTouch`] ids the pad has.
+    /// [`PadTouch`] ids the controller has.
     pub touch: u8,
-    /// [`PadOutput`] ids the pad has.
+    /// [`PadOutput`] ids the controller has.
     pub outputs: u16,
 }
 
 impl PadCaps {
-    /// Whether the pad has `button`.
+    /// Whether the controller has `button`.
     pub fn has_button(&self, button: PadButton) -> bool {
         self.buttons >> button.as_u16() & 1 != 0
     }
 
-    /// Whether the pad has `axis`.
+    /// Whether the controller has `axis`.
     pub fn has_axis(&self, axis: PadAxis) -> bool {
         self.axes >> axis.as_u16() & 1 != 0
     }
 
-    /// Whether the pad has the motion axis `axis`.
+    /// Whether the controller has the motion axis `axis`.
     pub fn has_motion(&self, axis: PadMotion) -> bool {
         self.motion >> axis.as_u16() & 1 != 0
     }
 
-    /// Whether the pad reports `finger`.
+    /// Whether the controller reports `finger`.
     pub fn has_touch(&self, finger: PadTouch) -> bool {
         self.touch >> finger.as_u16() & 1 != 0
     }
 
-    /// Whether the pad has `output`.
+    /// Whether the controller has `output`.
     pub fn has_output(&self, output: impl Into<PadOutput>) -> bool {
         self.outputs >> output.into().as_u16() & 1 != 0
     }
 
     // `[kind u8][buttons u64][axes u8][motion u8][touch u8][outputs u16]` (§4.4), 14 bytes. A kind a
-    // newer box added reads as generic: the masks still say what the pad has.
+    // newer box added reads as generic: the masks still say what the controller has.
     pub(crate) fn from_payload(p: &[u8]) -> Option<PadCaps> {
         let p: &[u8; 14] = p.get(..14)?.try_into().ok()?;
         Some(PadCaps {

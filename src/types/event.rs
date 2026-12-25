@@ -1,4 +1,4 @@
-//! The catch event frames (§4.10, §4.19), decoded; a game pad's values are in `pad_event`.
+//! The catch event frames, decoded; a controller's values are in `pad_event`.
 
 use crate::protocol::opcode::{
     CATCH_CTRL_MASK, CATCH_CTRL_NAK, CATCH_CTRL_OK, CATCH_CTRL_STALL, CATCH_F_RULE, CATCH_F_ZLP,
@@ -355,8 +355,8 @@ impl TrafficEvent {
 /// [`Instant`](std::time::Instant).
 ///
 /// A stream starts with the box's state (the starting state): a snapshot for each class it watches, with
-/// [`Direction::Both`], and the current sticks, triggers, fingers and outputs it watches. A haptic
-/// actuator gives nothing, and neither does an output the game hasn't set. For a class another stream already
+/// [`Direction::Both`], and the current sticks, triggers, fingers and outputs it watches, whatever direction
+/// its filters name. A haptic gives nothing, and neither does an output the game hasn't set. For a class another stream already
 /// watches, the state is the class's last event, with that event's stamp. After a reconnect or a session
 /// release the box sends the state again, since the stream missed what changed meanwhile.
 ///
@@ -367,18 +367,18 @@ impl TrafficEvent {
 pub enum CatchEvent {
     /// Relative-axis event: cursor, wheel or pan motion.
     Motion(MotionEvent),
-    /// Held-usage snapshot for one class (buttons, keys, media, pad buttons, pad fingers or a keyboard's
+    /// Held-usage snapshot for one class (buttons, keys, media, controller buttons, fingers or a keyboard's
     /// lights).
     Usages(UsageSnapshot),
     /// Byte-oriented traffic: HID, vendor endpoints, control transactions, emitted bytes, or bus.
     Traffic(TrafficEvent),
-    /// A game pad's sticks and triggers.
+    /// A controller's sticks and triggers.
     PadAxes(PadAxisEvent),
-    /// A game pad's gyro and accelerometer.
+    /// A controller's gyro and accelerometer.
     PadMotion(PadMotionEvent),
-    /// A finger on a game pad's touchpad: its contact and position.
+    /// A finger on a controller's touchpad: its contact and position.
     PadTouch(PadTouchEvent),
-    /// An output the game set on a game pad.
+    /// An output the game set on a controller.
     PadOutput(PadOutputEvent),
 }
 
@@ -442,7 +442,7 @@ impl CatchEvent {
 
     /// Edge, sign or flow this event arrived on. [`Direction::Both`] for motion, where one report can
     /// move X positive and Y negative; [`MotionEvent::axes`] gives per-axis signs. [`Direction::Both`]
-    /// for the four game pad variants, which carry values.
+    /// for the four controller variants, which carry values.
     pub fn direction(&self) -> Direction {
         match self {
             CatchEvent::Usages(u) => u.direction,

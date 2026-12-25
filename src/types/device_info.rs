@@ -9,17 +9,17 @@ use crate::protocol::opcode::{DI_HAS_BOS, DI_HAS_SERIAL};
 /// A device with a mouse and a keyboard reads keyboard if it has a full key bitmap (unless it
 /// declares Boot for both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no
 /// full key bitmap and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard),
-/// kept per device. A mouse or keyboard that also presents a game pad keeps its kind;
-/// [`Caps::has_pad`](crate::Caps::has_pad) finds the pad.
+/// kept per device. A mouse or keyboard that also presents a controller keeps its kind;
+/// [`Caps::has_pad`](crate::Caps::has_pad) finds the controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DeviceKind {
-    /// Not a mouse, keyboard or game pad, or nothing cloned yet; [`DeviceInfo::is_cloned`] tells the
+    /// Not a mouse, keyboard or controller, or nothing cloned yet; [`DeviceInfo::is_cloned`] tells the
     /// two apart.
     #[default]
     Unknown,
     Keyboard,
     Mouse,
-    /// A game pad.
+    /// A controller.
     Pad,
 }
 

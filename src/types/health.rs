@@ -20,7 +20,7 @@ pub struct Health {
     pub clone_configured: bool,
     /// Injection is active.
     pub injection_active: bool,
-    /// A mouse or a game pad is bound and the native-rate estimator window is full, so
+    /// A mouse or a controller is bound and the native-rate estimator window is full, so
     /// [`Rate`](crate::Rate) is trustworthy.
     pub rate_confident: bool,
     /// At least one lock is active.
@@ -35,7 +35,7 @@ pub struct Health {
     pub patch_on: bool,
     /// The transform table is non-empty.
     pub transform_on: bool,
-    /// A game pad is attached, cloned and injectable. A wireless dongle counts only while a pad is
+    /// A controller is attached, cloned and injectable. A wireless dongle counts only while a controller is
     /// connected to it.
     pub pad_attached: bool,
 }

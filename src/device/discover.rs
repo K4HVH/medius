@@ -159,7 +159,7 @@ impl Device {
         Device::find_where(may_clone(DeviceKind::Keyboard))
     }
 
-    /// Open the first box cloning a game pad ([`DeviceKind::Pad`]).
+    /// Open the first box cloning a controller ([`DeviceKind::Pad`]).
     pub fn find_pad_box() -> Result<Device> {
         Device::find_where(may_clone(DeviceKind::Pad))
     }

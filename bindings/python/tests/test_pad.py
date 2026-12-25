@@ -1,9 +1,10 @@
-"""Game pads through the Python bindings: every sample message in `tests/vectors/pad_v12.json` sent or
+"""Controllers through the Python bindings: every sample message in `tests/vectors/pad_v12.json` sent or
 caught through Python, and the names, limits and refusals the bindings add."""
 
 import json
 import pathlib
 import re
+import struct
 
 import pytest
 
@@ -12,7 +13,6 @@ from medius import (
     CLIP_OUTPUTS_MAX,
     CLIP_TRIG_MAX,
     Action,
-    AutolockBlanketError,
     Axis,
     Blanket,
     BusEventKind,
@@ -43,7 +43,6 @@ from medius import (
     KbdCaps,
     Key,
     KeyLight,
-    LockDirectionError,
     LockEntry,
     LockScaleUsageError,
     LockTarget,
@@ -101,7 +100,7 @@ CONTROLS = {
     13: PadAxis,
     14: PadMotion,
     15: lambda i: PadTouch(i) if i < 2 else PadTouchAxis(i),
-    16: lambda i: PadMotor(i) if i < 4 else PadHaptic(i) if i < 6 else PadLight(i),
+    16: PadOutput,
     17: KeyLight,
 }
 PAD_CAPS = PadCaps(PadKind.DUAL_SENSE, (1 << 64) - 1, 0x3F, 0x3F, 3, 0xFFF)
@@ -134,8 +133,11 @@ def framed(ty, payload):
 def catch_filter(f):
     if f["class"] == 13 and f["id"] == 0xFFFF:
         got = CatchFilter.watch_pad_axes()
-    elif f["class"] == 14 and f["id"] == 0xFFFF:
-        got = CatchFilter.watch_pad_motion()
+    elif f["class"] == 13:
+        got = CatchFilter.watch_pad_axis(PadAxis(f["id"]))
+    elif f["class"] == 14:
+        every = f["id"] == 0xFFFF
+        got = CatchFilter.watch_pad_motions() if every else CatchFilter.watch_pad_motion(f["id"])
     elif f["class"] == 16:
         every = f["id"] == 0xFFFF
         got = CatchFilter.watch_pad_outputs() if every else CatchFilter.watch_pad_output(f["id"])
@@ -166,7 +168,7 @@ def output(o):
         target = PadTrigger(o["id"] - 6)
         value = TriggerEffect(PadEffectKind(o.get("type", 0)), *shape)
     else:
-        target = CONTROLS[16](o["id"])
+        target = PadMotor(o["id"]) if o["id"] < 4 else PadLight(o["id"])
         value = Rgb(o["r"], o["g"], o["b"]) if "r" in o else o.get("level")
     return target, value if o["action"] else None
 
@@ -233,7 +235,7 @@ def send(d, op, f):
     elif op == FrameType.CLIP_APPEND:
         d.clip().append(clip_of(f["entries"]))
     elif op == FrameType.CLIP_SET:
-        d.clip().set_autolock({0xE0: list(Blanket)[5:9], 0xFF: list(Blanket)[:9]}[f["value"]])
+        d.clip().set_autolock([b for b in Blanket if f["value"] >> b & 1])
     elif op == FrameType.CLIP_TRIGGER:
         on, edge, flags = clip_source(f), Edge(f["edge"]), f["flags"]
         if flags & 1:
@@ -246,7 +248,7 @@ def send(d, op, f):
 
 
 def test_the_samples_are_all_here():
-    assert (len(COMMANDS), len(EVENTS)) == (111, 21)
+    assert (len(COMMANDS), len(EVENTS)) == (130, 21)
 
 
 @pytest.mark.parametrize("v", COMMANDS, ids=by_name)
@@ -418,24 +420,29 @@ def test_a_pad_lock_reads_back_as_the_control_it_names():
     with MockBox() as mock, Device.with_mock(mock) as d:
         mock.set_pad_caps(PadCaps(PadKind.DUAL_SENSE, 0x10FFFF, 0x3F, 0x3F, 3, 0x7F3))
         d.scale(PadAxis.RIGHT_X, Direction.AGAINST, 40)
+        d.scale(PadTouchAxis.SECOND_Y, Direction.POSITIVE, -100)
         d.lock(PadMotor.HIGH, Direction.BOTH)
         d.scale(PadHaptic.LEFT, Direction.BOTH, 200)
+        d.scale(LockTarget.pad_effect(PadTrigger.RIGHT), Direction.WITH, 50)
+        d.lock(PadLight.COLOUR, Direction.NEGATIVE)
         d.lock(PadButton.GUIDE, Direction.PRESS)
         locks = d.query_locks()
         assert [(e.target.pad, e.target.input, e.direction, e.scale) for e in locks.entries] == [
             (PadAxis.RIGHT_X, None, Direction.AGAINST, 40),
-            (PadMotor.HIGH, None, Direction.POSITIVE, 0),
-            (PadHaptic.LEFT, None, Direction.POSITIVE, 200),
+            (PadTouchAxis.SECOND_Y, None, Direction.POSITIVE, -100),
+            (PadMotor.HIGH, None, Direction.BOTH, 0),
+            (PadHaptic.LEFT, None, Direction.BOTH, 200),
+            (PadTrigger.RIGHT, None, Direction.WITH, 50),
+            (PadLight.COLOUR, None, Direction.NEGATIVE, 0),
             (None, Usage.pad_button(PadButton.GUIDE), Direction.PRESS, 0),
         ]
-        assert [repr(e.target) for e in locks.entries] == [
-            "LockTarget(PAD_AXIS, RIGHT_X)",
-            "LockTarget(PAD_MOTOR, HIGH)",
+        assert [repr(e.target) for e in locks.entries[3:]] == [
             "LockTarget(PAD_HAPTIC, LEFT)",
+            "LockTarget(PAD_EFFECT, RIGHT)",
+            "LockTarget(PAD_LIGHT, COLOUR)",
             "LockTarget(USAGE, Usage(kind=PAD_BUTTON, id=5))",
         ]
         assert locks.entries[0].target == LockTarget.pad_axis(PadAxis.RIGHT_X) != LockTarget.x()
-        # A motor has no negative side, so its positive entry alone locks it.
         assert locks.is_locked(PadMotor.HIGH, Direction.BOTH)
         assert locks.scale_of(LockTarget.pad_haptic(PadHaptic.LEFT), Direction.BOTH) == 200
 
@@ -449,11 +456,13 @@ def test_every_control_enum_works_where_a_usage_or_lock_target_does():
         d.lock(Button.LEFT, Direction.BOTH)
         d.transform_swap(PadAxis.LEFT_TRIGGER, PadAxis.RIGHT_TRIGGER)
         d.transform_copy(KeyLight.CAPS_LOCK, PadButton.SOUTH)
+        d.transform_copy(PadOutput.HAPTIC_RIGHT, PadOutput.EFFECT_LEFT)
         assert frames(mock, FrameType.INJECT) == [bytes([0, 1, 0, 1]), bytes([15, 1, 0, 0])]
         assert [p[:3] for p in frames(mock, FrameType.LOCK)] == [bytes([3, 2, 0]), bytes([0, 0, 0])]
         assert frames(mock, FrameType.TRANSFORM) == [
             bytes([1, 13, 4, 0, 13, 5, 0, 1]),
             bytes([2, 17, 2, 0, 12, 0, 0, 1]),
+            bytes([2, 16, 5, 0, 16, 6, 0, 1]),
         ]
         assert frames(mock, FrameType.OUTPUT) == [bytes([16, 11, 0, 0])]
 
@@ -507,16 +516,11 @@ def test_input_events_decode_a_pad():
     ]
 
 
-def test_clip_autolock_reads_both_groups_of_the_shared_bit():
+def test_a_clip_auto_locks_every_group():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        clip = d.clip()
-        mock.set_clip_settings(ClipSettings(autolock=[Blanket.PAD_TOUCH]))
-        assert clip.query_config().autolock == [Blanket.PAD_MOTION, Blanket.PAD_TOUCH]
-        every = list(Blanket)[:9]
-        mock.set_clip_settings(ClipSettings(autolock=every))
-        assert clip.query_config().autolock == every
-        with pytest.raises(ValueError):
-            mock.set_clip_settings(ClipSettings(autolock=[Blanket.PAD_MOTORS]))
+        for groups in ([Blanket.PAD_TOUCH], [Blanket.PAD_MOTION, Blanket.KEY_LIGHTS], list(Blanket)):
+            mock.set_clip_settings(ClipSettings(autolock=groups))
+            assert d.clip().query_config().autolock == groups
 
 
 def bind(d, on, edge, **fields):
@@ -534,30 +538,24 @@ def bind(d, on, edge, **fields):
         (InvalidArgError, lambda d: d.output(PadTrigger.LEFT, TriggerEffect.weapon(1, 5, 8))),
         (InvalidArgError, lambda d: d.output(PadTrigger.LEFT, TriggerEffect(PadEffectKind.OTHER))),
         (InvalidArgError, lambda d: d.press(KeyLight.KANA)),
-        (InvalidArgError, lambda d: d.lock(KeyLight.KANA, Direction.BOTH)),
-        (InvalidArgError, lambda d: d.lock(PadLight.MUTE, Direction.BOTH)),
-        (InvalidArgError, lambda d: d.lock(PadTouchAxis.FIRST_X, Direction.BOTH)),
-        (LockDirectionError, lambda d: d.lock(PadAxis.LEFT_TRIGGER, Direction.NEGATIVE)),
-        (RelativeDirectionError, lambda d: d.lock(PadHaptic.LEFT, Direction.WITH)),
-        (LockScaleUsageError, lambda d: d.scale(PadMotor.LOW, Direction.BOTH, -1)),
-        (AutolockBlanketError, lambda d: d.clip().set_autolock([Blanket.PAD_MOTORS])),
-        (TransformOpFieldsError, lambda d: d.transform_swap(PadAxis.LEFT_X, PadButton.SOUTH)),
-        (TransformOpFieldsError, lambda d: d.transform_copy(PadLight.COLOUR, PadMotor.LOW)),
+        (RelativeDirectionError, lambda d: d.lock(KeyLight.KANA, Direction.WITH)),
+        (LockScaleUsageError, lambda d: d.scale(PadButton.SOUTH, Direction.BOTH, -1)),
+        (TransformOpFieldsError, lambda d: d.transform_copy(PadAxis.LEFT_TRIGGER, PadHaptic.LEFT)),
+        (TransformOpFieldsError, lambda d: d.transform_swap(PadHaptic.LEFT, PadMotor.LOW)),
         (TransformValueError, lambda d: d.transform_remap(PadAxis.LEFT_X, PadButton.SOUTH)),
         (TransformValueError, lambda d: d.transform_remap(Key.W, PadAxis.LEFT_Y)),
         (TransformValueError, lambda d: d.transform(Transform.copy(Key.W, Key.A, amount=1))),
         (ClipTriggerError, lambda d: bind(d, PadAxis.LEFT_X, Edge.PRESS)),
         (ClipTriggerError, lambda d: bind(d, PadButton.SOUTH, Edge.PRESS, level=1)),
-        (ClipTriggerError, lambda d: bind(d, PadAxis.LEFT_X, Edge.BOTH, level=1)),
-        (ClipTriggerError, lambda d: bind(d, Axis.WHEEL, Edge.RELEASE, level=1)),
         (ClipTriggerError, lambda d: bind(d, BusEventKind.RESUME, Edge.PRESS, consume=True)),
         (ClipTriggerError, lambda d: bind(d, PadAxis.LEFT_X, Edge.PRESS, level=1, once_per_run=True)),
         (TypeError, lambda d: d.output(PadButton.SOUTH, 1)),
         (TypeError, lambda d: d.output(PadHaptic.LEFT, 1)),
-        (TypeError, lambda d: d.output(PadMotor.LOW, 0.5)),
+        (TypeError, lambda d: d.output(PadMotor.LOW, None)),
         (ValueError, lambda d: d.output(PadLight.COLOUR, (256, 0, 0))),
         (TypeError, lambda d: d.press(PadAxis.LEFT_X)),
         (TypeError, lambda d: d.press(0)),
+        (TypeError, lambda d: d.lock(PadTrigger.LEFT, Direction.BOTH)),
         (ValueError, lambda d: d.move_gyro(1 << 31, 0, 0)),
         (ValueError, lambda d: d.move_finger(PadTouch.FIRST, 65536, 0)),
         (ValueError, lambda d: d.move_stick(PadTouch.FIRST, 0, 0)),
@@ -618,24 +616,28 @@ def test_a_control_of_another_enum_is_refused():
     assert CatchFilter.traffic(CatchClass.EMIT, 1) == CatchFilter.traffic(TrafficClass.EMIT, 1)
 
 
-# A pad library's -1.0 to 1.0 would truncate to 0.
-def test_a_float_is_refused_where_a_pad_takes_a_number():
+def test_a_controller_call_converts_a_number_as_move_rel_does():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        clip = ClipBuilder()
-        for call in (
-            lambda: d.move_stick(PadStick.RIGHT, 0.5, 0),
-            lambda: d.move_trigger_now(PadTrigger.LEFT, 0.5),
-            lambda: d.move_finger(PadTouch.FIRST, 0.5, 0),
-            lambda: Motion.finger(PadTouch.FIRST, 0, 0.5),
-            lambda: clip.move_finger(PadTouch.FIRST, 0.5, 0),
-            lambda: d.output(PadMotor.LOW, 0.5),
-            lambda: d.output(PadLight.COLOUR, (0.9, 0.5, 0.2)),
-            lambda: d.output(PadTrigger.LEFT, TriggerEffect.weapon(2, 5, 0.5)),
-            lambda: d.transform(Transform.copy(PadAxis.LEFT_X, PadAxis.LEFT_Y, amount=0.5)),
-        ):
-            with pytest.raises(TypeError, match="must be an int|expected an int"):
-                call()
-        assert mock.recorded() == 0
+        d.move_rel(12000.9, -1.9)
+        d.move_stick(PadStick.RIGHT, 12000.9, -1.9)
+        d.move_trigger_now(PadTrigger.LEFT, "7")
+        d.move_finger(PadTouch.FIRST, 30000.5, 2.5)
+        d.output(PadMotor.LOW, 300.7)
+        d.output(PadLight.COLOUR, (0.9, 255.9, 2))
+        d.output(PadTrigger.LEFT, TriggerEffect.weapon(2, 5, 7.5))
+        d.transform(Transform.copy(PadAxis.LEFT_X, PadAxis.LEFT_Y, amount=70000.5))
+        assert [p[1:] for p in frames(mock, FrameType.MOVE)] == [
+            struct.pack("<hhB", 12000, -1, 0),
+            struct.pack("<iiB", 12000, -1, 0),
+            struct.pack("<iB", 7, 1),
+            struct.pack("<HHB", 30000, 2, 0),
+        ]
+        assert [p[4:] for p in frames(mock, FrameType.OUTPUT)] == [
+            struct.pack("<H", 300),
+            bytes([0, 255, 2]),
+            bytes([PadEffectKind.WEAPON, 2, 5, 7, 0]),
+        ]
+        assert frames(mock, FrameType.TRANSFORM)[0][8:] == struct.pack("<ii", 0, 70000)
 
 
 def test_transforms_read_back_as_they_were_built():
@@ -648,6 +650,8 @@ def test_transforms_read_back_as_they_were_built():
         Transform.copy(KeyLight.CAPS_LOCK, PadLight.MUTE, amount=2),
         Transform(TransformOp.REMAP, PadTouchAxis.FIRST_X, Axis.X, amount=32768),
         Transform.remap(Axis.WHEEL, LockTarget.pad_button(PadButton.SOUTH), 1),
+        Transform.swap(PadAxis.RIGHT_X, Axis.X, factor=0.05),
+        Transform.swap(PadAxis.LEFT_TRIGGER, Button.LEFT, 30000, 65535),
     ]
     assert [(t.level, t.amount) for t in built] == [
         (0, 65536),
@@ -658,6 +662,8 @@ def test_transforms_read_back_as_they_were_built():
         (0, 2),
         (0, 32768),
         (1, 0),
+        (0, 3277),
+        (30000, 65535),
     ]
     with MockBox() as mock, Device.with_mock(mock) as d:
         mock.set_pad_caps(PAD_CAPS)
@@ -687,6 +693,7 @@ def test_clip_triggers_read_back_as_they_were_bound():
         ClipTrigger(PadMotor.HIGH, Edge.PRESS, ClipAction.RESTART, level=1),
         ClipTrigger(BusEventKind.RESUME, Edge.PRESS, ClipAction.RESTART),
         ClipTrigger(PadAxis.LEFT_X, Edge.RELEASE, ClipAction.STOP, level=16000),
+        ClipTrigger(PadAxis.RIGHT_TRIGGER, Edge.BOTH, ClipAction.TOGGLE, level=30000),
     ]
     controls = [
         Usage.pad_button(PadButton.SOUTH),
@@ -698,6 +705,7 @@ def test_clip_triggers_read_back_as_they_were_bound():
         PadOutput.MOTOR_HIGH,
         BusEventKind.RESUME,
         PadAxis.LEFT_X,
+        PadAxis.RIGHT_TRIGGER,
     ]
     with MockBox() as mock, Device.with_mock(mock) as d:
         clip = d.clip()
@@ -711,7 +719,10 @@ def test_clip_triggers_read_back_as_they_were_bound():
         assert d.query_clip_triggers() == built[:3] + built[4:]
         clip.bind(built[3])
         clip.unbind(PadAxis.LEFT_X, Edge.RELEASE)
-        assert d.query_clip_triggers() == built[:3] + built[4:8]
+        assert d.query_clip_triggers() == built[:3] + built[4:8] + built[9:]
+        # A mouse axis has one edge, whichever is named.
+        clip.unbind(Axis.WHEEL, Edge.BOTH)
+        assert d.query_clip_triggers() == built[:2] + built[4:8] + built[9:]
 
 
 def test_a_trigger_and_a_transform_built_from_enums_equal_the_long_form():

@@ -379,7 +379,7 @@ fn nothing_refused_reaches_the_wire() {
 
 #[cfg(feature = "mock")]
 #[test]
-fn a_media_edge_is_sent_as_the_both_the_box_reports() {
+fn a_media_edge_is_sent_as_named() {
     use crate::protocol::FrameType;
     use crate::types::MediaKey;
     let mock = crate::MockBox::new();
@@ -393,7 +393,7 @@ fn a_media_edge_is_sent_as_the_both_the_box_reports() {
         .collect();
     assert_eq!(
         sent,
-        vec![vec![LOCK_CLS_MEDIA, 0xE2, 0x00, LOCK_DIR_BOTH, 0, 0]]
+        vec![vec![LOCK_CLS_MEDIA, 0xE2, 0x00, LOCK_DIR_POS, 0, 0]]
     );
 }
 
@@ -403,12 +403,31 @@ fn the_mock_answers_locks_from_the_table_the_frames_build() {
     let dev = crate::Device::with_mock(crate::MockBox::new());
     dev.scale(Axis::X, Direction::Both, 50).unwrap();
     let l = dev.query_locks().unwrap();
-    // Both is the fixed pair only: two entries, and the relative pair still passes.
-    assert_eq!(l.entries().len(), 2);
+    // Both is the fixed pair only, so the relative pair still passes.
+    assert_eq!(l.entries().len(), 1);
+    assert_eq!(l.entries()[0].direction, Direction::Both);
     assert_eq!(l.scale_of(Axis::X, Direction::Positive), 50);
     assert_eq!(l.scale_of(Axis::X, Direction::Negative), 50);
     assert_eq!(l.scale_of(Axis::X, Direction::With), LOCK_SCALE_PASS);
     assert_eq!(l.scale_of(Axis::X, Direction::Against), LOCK_SCALE_PASS);
+    assert_eq!(l.scale_of(Axis::X, Direction::Both), 50);
+    // Any other scale on the target takes its directions apart again.
+    dev.scale(Axis::X, Direction::With, 130).unwrap();
+    let dirs: Vec<_> = dev
+        .query_locks()
+        .unwrap()
+        .entries()
+        .iter()
+        .map(|e| (e.direction, e.scale))
+        .collect();
+    assert_eq!(
+        dirs,
+        [
+            (Direction::Positive, 50),
+            (Direction::Negative, 50),
+            (Direction::With, 130),
+        ]
+    );
     dev.unlock(Axis::X, Direction::Both).unwrap();
     assert_eq!(dev.query_locks().unwrap().entries().len(), 0);
 }
@@ -495,7 +514,7 @@ fn vector_mode_reports_the_scale_the_box_applies_to_the_aim() {
 
 #[cfg(feature = "mock")]
 #[test]
-fn a_key_blanket_reports_one_entry_per_blocked_edge() {
+fn a_key_blanket_reports_the_edges_it_blocks() {
     use crate::types::Blanket;
     let dev = crate::Device::with_mock(crate::MockBox::new());
     dev.lock_all(Blanket::Keys, Direction::Positive).unwrap();
@@ -510,12 +529,11 @@ fn a_key_blanket_reports_one_entry_per_blocked_edge() {
     );
     assert!(l.is_locked(Key::A, Direction::Positive));
     assert!(!l.is_locked(Key::A, Direction::Negative));
-    // Both edges are two entries, never a single Both the box is not holding.
     dev.lock_all(Blanket::Keys, Direction::Negative).unwrap();
     let l = dev.query_locks().unwrap();
     assert_eq!(
         l.entries().iter().map(|e| e.direction).collect::<Vec<_>>(),
-        vec![Direction::Positive, Direction::Negative]
+        vec![Direction::Both]
     );
     dev.unlock_all(Blanket::Keys, Direction::Positive).unwrap();
     assert_eq!(
@@ -531,14 +549,20 @@ fn a_key_blanket_reports_one_entry_per_blocked_edge() {
 
 #[cfg(feature = "mock")]
 #[test]
-fn a_media_lock_reports_as_both_whatever_edge_was_asked_for() {
-    use crate::types::MediaKey;
+fn a_media_lock_reports_the_edge_it_holds() {
+    use crate::types::{Blanket, MediaKey};
     let dev = crate::Device::with_mock(crate::MockBox::new());
+    let edges = || -> Vec<Direction> {
+        let l = dev.query_locks().unwrap();
+        l.entries().iter().map(|e| e.direction).collect()
+    };
     dev.lock(MediaKey::MUTE, Direction::RELEASE).unwrap();
-    let l = dev.query_locks().unwrap();
-    assert_eq!(l.entries().len(), 1);
-    assert_eq!(l.entries()[0].direction, Direction::Both);
-    assert!(l.is_locked(MediaKey::MUTE, Direction::Both));
+    assert_eq!(edges(), vec![Direction::Negative]);
+    dev.lock(MediaKey::MUTE, Direction::PRESS).unwrap();
+    assert_eq!(edges(), vec![Direction::Both]);
+    dev.lock_all(Blanket::Media, Direction::PRESS).unwrap();
+    dev.unlock(MediaKey::MUTE, Direction::Both).unwrap();
+    assert_eq!(edges(), vec![Direction::Positive]);
 }
 
 #[cfg(feature = "mock")]
@@ -575,10 +599,8 @@ fn a_relative_direction_on_a_one_bit_class_writes_nothing_box_side() {
         LOCK_SCALE_BLOCK,
         5,
     );
-    assert_eq!(t.pack(BearingMode::PerAxis).entries().len(), 0);
-    // A media usage reads no direction at all, so the same frame blocks it whole.
     t.apply(LOCK_CLS_MEDIA, 0xE2, LOCK_DIR_WITH, LOCK_SCALE_BLOCK, 5);
-    assert_eq!(t.pack(BearingMode::PerAxis).entries().len(), 1);
+    assert_eq!(t.pack(BearingMode::PerAxis).entries().len(), 0);
 }
 
 #[cfg(feature = "mock")]
@@ -639,7 +661,7 @@ fn the_box_writes_nothing_at_all_for_a_reversal_on_a_one_bit_class() {
     assert_eq!(t.pack(BearingMode::PerAxis).entries().len(), 0);
     // and the axis, which does take one, still lands
     t.apply(LOCK_CLS_AXIS, 0, LOCK_DIR_BOTH, -100, 5);
-    assert_eq!(t.pack(BearingMode::PerAxis).entries().len(), 2);
+    assert_eq!(t.pack(BearingMode::PerAxis).entries().len(), 1);
 }
 
 #[test]
@@ -757,7 +779,7 @@ fn the_reply_truncates_granular_keys_and_never_the_bounded_classes() {
     let dev = crate::Device::with_mock(crate::MockBox::new());
     dev.lock(MediaKey::MUTE, Direction::Both).unwrap();
     dev.lock(MediaKey::new(0xE9), Direction::Both).unwrap();
-    for u in 0x04..=0x3Fu8 {
+    for u in 0x04..=0x5Fu8 {
         dev.lock(crate::Key::new(u), Direction::Both).unwrap();
     }
     let l = dev.query_locks().unwrap();
@@ -776,19 +798,9 @@ fn the_reply_truncates_granular_keys_and_never_the_bounded_classes() {
         e.scope,
         LockScope::Target(LockTarget::Usage(u)) if u.class == Class::Key
     )));
-    // 83 key edges: usages 0x04..=0x2C on both edges (82), then 0x2D's press alone, so the cut
-    // lands mid-usage.
-    assert_eq!(
-        *l.entries().last().unwrap(),
-        crate::types::LockEntry {
-            scope: LockScope::Target(crate::Key::new(0x2D).into()),
-            direction: Direction::Positive,
-            scale: LOCK_SCALE_BLOCK,
-        }
-    );
-    assert!(l.is_locked(crate::Key::new(0x2C), Direction::Negative));
-    assert!(!l.is_locked(crate::Key::new(0x2D), Direction::Negative));
-    assert!(!l.is_locked(crate::Key::new(0x2E), Direction::Positive));
+    // 83 keys, 0x04..=0x56.
+    assert!(l.is_locked(crate::Key::new(0x56), Direction::Both));
+    assert!(!l.is_locked(crate::Key::new(0x57), Direction::Positive));
 }
 
 #[test]
@@ -802,7 +814,7 @@ fn a_lock_that_never_reached_the_wire_is_not_held() {
     assert!(dev.link.desired().lock().held_locks().is_empty());
 }
 
-// The box keeps granular media locks in 8 slots, and `media_set` takes the
+// The box keeps granular media locks in 8 slots an edge, and `media_set` takes the
 // first free one.
 #[cfg(feature = "mock")]
 fn media_ids(l: &Locks) -> Vec<u16> {

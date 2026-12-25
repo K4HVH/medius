@@ -131,6 +131,8 @@ pub(crate) struct CatchSub {
     // The last values seen since the subscribe, delivered or not, by wire id.
     pad_axes: Option<[i32; 6]>,
     pad_motion: Option<[i32; 6]>,
+    pad_touch: [Option<bool>; 2],
+    pad_outputs: BTreeMap<u16, i32>,
 }
 
 #[derive(Default)]
@@ -293,20 +295,40 @@ fn decode_event(ty: FrameType, payload: &[u8]) -> Option<CatchEvent> {
     }
 }
 
-// A pad event carries every axis and doesn't say which changed, so a filter on one axis takes the
-// first after its subscribe, then each that differs there from the event before.
+// Whether a value going from `was` to `now` is on the side of 0 that `dir` names, or leaves it.
+fn on_side(dir: Direction, was: i32, now: i32) -> bool {
+    match dir {
+        Direction::Positive => was > 0 || now > 0,
+        Direction::Negative => was < 0 || now < 0,
+        _ => true,
+    }
+}
+
+// A controller event carries every axis and doesn't say which changed, so a filter on one axis takes the
+// first after its subscribe, then each that differs there from the event before. The box sends the motion
+// axes on every native report, and the sticks and triggers when one changes. The first of the sticks and
+// triggers is the starting state, which every direction takes.
 fn wants_values(
     filters: &FilterSet,
     class: CatchClass,
     was: Option<[i32; 6]>,
     now: [i32; 6],
 ) -> bool {
+    let first = was.is_none();
+    if first && has_state(class) {
+        return filters.values().any(|f| f.matches_class_only(class));
+    }
+    let was = was.unwrap_or_default();
     filters
         .values()
         .filter(|f| f.matches_class_only(class))
-        .any(|f| match (f.id(), was) {
-            (Some(id), Some(was)) => was.get(id as usize) != now.get(id as usize),
-            _ => true,
+        .any(|f| {
+            let whole = f.id().is_none()
+                && (f.direction() == Direction::Both || class == CatchClass::PadMotion);
+            (0..now.len())
+                .filter(|&i| f.id().is_none_or(|id| usize::from(id) == i))
+                .filter(|&i| whole || first || was[i] != now[i])
+                .any(|i| on_side(f.direction(), was[i], now[i]))
         })
 }
 
@@ -338,9 +360,28 @@ fn wanted(sub: &mut CatchSub, event: &CatchEvent) -> bool {
             let was = sub.pad_motion.replace(now);
             wants_values(&sub.filters, CatchClass::PadMotion, was, now)
         }
-        CatchEvent::PadTouch(p) => any(CatchClass::PadTouch, p.finger.as_u16(), Direction::Both),
+        CatchEvent::PadTouch(p) => {
+            let id = p.finger.as_u16();
+            let was = sub.pad_touch[usize::from(id)].replace(p.down);
+            let edge = match (was, p.down) {
+                (Some(false), true) => Some(Direction::PRESS),
+                (Some(true), false) => Some(Direction::RELEASE),
+                _ => None,
+            };
+            sub.filters.values().any(|f| {
+                f.matches(CatchClass::PadTouch, id, Direction::Both)
+                    && (was.is_none()
+                        || f.direction() == Direction::Both
+                        || edge == Some(f.direction()))
+            })
+        }
         CatchEvent::PadOutput(p) => {
-            any(CatchClass::PadOutput, p.output().as_u16(), Direction::Both)
+            let (id, now) = (p.output().as_u16(), p.value.number());
+            let was = sub.pad_outputs.insert(id, now);
+            sub.filters.values().any(|f| {
+                f.matches(CatchClass::PadOutput, id, Direction::Both)
+                    && was.is_none_or(|was| on_side(f.direction(), was, now))
+            })
         }
     }
 }
@@ -422,6 +463,8 @@ impl Link {
                 dropped: Arc::clone(&dropped),
                 pad_axes: None,
                 pad_motion: None,
+                pad_touch: [None; 2],
+                pad_outputs: BTreeMap::new(),
             });
             let effective = reg.effective();
             reg.queue_state(&prev, &effective);

@@ -122,7 +122,7 @@ class MediusClipPacketTrigger(ctypes.Structure):
 
 class MediusClipSettings(ctypes.Structure):
     _fields_ = [
-        ("autolock_bits", u8),
+        ("autolock_bits", u16),
         ("loop_", u8),
         ("retain", u8),
         ("finalized", u8),
@@ -853,6 +853,7 @@ _decl("medius_lock_target_pad_motor", MediusLockTarget, [u8])
 _decl("medius_lock_target_pad_haptic", MediusLockTarget, [u8])
 _decl("medius_lock_target_pad_touch_axis", MediusLockTarget, [u8])
 _decl("medius_lock_target_pad_light", MediusLockTarget, [u8])
+_decl("medius_lock_target_pad_effect", MediusLockTarget, [u8])
 _decl("medius_output_target_pad_motor", MediusOutputTarget, [u8])
 _decl("medius_output_target_pad_trigger", MediusOutputTarget, [u8])
 _decl("medius_output_target_pad_light", MediusOutputTarget, [u8])
@@ -888,7 +889,8 @@ _decl("medius_catch_filter_watch_class", MediusCatchFilter, [u8])
 _decl("medius_catch_filter_watch_axes", MediusCatchFilter, [])
 _decl("medius_catch_filter_watch_pad_axis", MediusCatchFilter, [u8])
 _decl("medius_catch_filter_watch_pad_axes", MediusCatchFilter, [])
-_decl("medius_catch_filter_watch_pad_motion", MediusCatchFilter, [])
+_decl("medius_catch_filter_watch_pad_motion", MediusCatchFilter, [u8])
+_decl("medius_catch_filter_watch_pad_motions", MediusCatchFilter, [])
 _decl("medius_catch_filter_watch_pad_output", MediusCatchFilter, [u8])
 _decl("medius_catch_filter_watch_pad_outputs", MediusCatchFilter, [])
 _decl("medius_catch_filter_all_input", usize, [ctypes.POINTER(MediusCatchFilter), usize])
@@ -1028,7 +1030,7 @@ _decl("medius_clip_builder_frame", i32, [HANDLE, HANDLE])
 _decl("medius_device_clip", i32, [HANDLE, PHANDLE])
 _decl("medius_clip_free", None, [HANDLE])
 _decl("medius_clip_append", i32, [HANDLE, HANDLE])
-_decl("medius_clip_set_autolock", i32, [HANDLE, ctypes.POINTER(u8), usize])
+_decl("medius_clip_set_autolock", i32, [HANDLE, u16])
 _decl("medius_clip_set_loop", i32, [HANDLE, u8])
 _decl("medius_clip_set_retain", i32, [HANDLE, u8])
 _decl("medius_clip_set_ride", i32, [HANDLE, u8])

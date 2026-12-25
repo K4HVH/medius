@@ -29,17 +29,17 @@ pub struct Stats {
     /// Relayed traffic and commands that went no further, never native input.
     pub relay_drops: u32,
     /// Times the box released host-set session state (locks, held input and outputs, subscriptions,
-    /// rules, transforms, the clip, an LED override), or a pad connected after it discarded a press or
+    /// rules, transforms, the clip, an LED override), or a controller connected after it discarded a press or
     /// held value for want of one. 0 at boot; wraps, so compare for inequality. The crate watches it and
     /// re-sends that state, except the LED override and the clip's loaded frames
     /// ([`ClipHandle::lost`](crate::ClipHandle::lost) reports those).
     pub session: u16,
     /// Restarts of the host chip since the device chip booted.
     pub host_restarts: u16,
-    /// Audio packets lost from the real device to the PC (a game pad's microphone).
+    /// Audio packets lost from the real device to the PC (a controller's microphone).
     pub audio_in_drops: u32,
-    /// Audio packets lost from the PC to the real device (a game pad's speaker, headset and haptic
-    /// actuators).
+    /// Audio packets lost from the PC to the real device (a controller's speaker, headset and
+    /// haptics).
     pub audio_out_drops: u32,
 }
 

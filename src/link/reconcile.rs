@@ -10,13 +10,13 @@ use crate::protocol::FrameType;
 use crate::protocol::command::clip_set_payload;
 use crate::protocol::opcode::{
     BTN_COUNT, CLIP_SET_AUTOLOCK, CLIP_SET_LOOP, CLIP_SET_RETAIN, CLIP_SET_RIDE, CLIP_TRIG_MAX,
-    LOCK_CLS_BTN, LOCK_CLS_MEDIA, LOCK_DIR_AGAINST, LOCK_DIR_BOTH, LOCK_DIR_NEG, LOCK_DIR_POS,
-    LOCK_DIR_WITH, LOCK_ID_ALL, LOCK_SCALE_BLOCK, LOCK_SCALE_PASS, MAX_BUTTONS,
+    INJ_MOTION_FIRST_FINGER, LOCK_CLS_BTN, LOCK_CLS_MEDIA, LOCK_DIR_AGAINST, LOCK_DIR_BOTH,
+    LOCK_DIR_NEG, LOCK_DIR_POS, LOCK_DIR_WITH, LOCK_ID_ALL, LOCK_SCALE_PASS, MAX_BUTTONS,
 };
-use crate::types::lock::{LockShape, blanket_scope, lock_ids};
+use crate::types::lock::{blanket_scope, lock_ids};
 use crate::types::{
     Action, Class, ClipPacketTrigger, ClipSettings, ClipSource, ClipState, ClipStatus, ClipTrigger,
-    Direction, Edge, Usage,
+    Direction, Edge, LockTarget, Usage,
 };
 
 /// A lock the host holds, keyed by its wire fields so a reapply is exact and idempotent.
@@ -61,14 +61,9 @@ impl Default for Slots {
 }
 
 impl Slots {
-    fn write(&mut self, shape: LockShape, dir: u8, scale: i16) {
+    fn write(&mut self, dir: u8, scale: i16) {
         if dir == LOCK_DIR_BOTH {
-            let negative = if shape.has_negative_side() {
-                scale
-            } else {
-                LOCK_SCALE_PASS
-            };
-            self.0 = [scale, negative, LOCK_SCALE_PASS, LOCK_SCALE_PASS];
+            self.0 = [scale, scale, LOCK_SCALE_PASS, LOCK_SCALE_PASS];
         } else if let Some(i) = SLOT_DIRS.iter().position(|&d| d == dir) {
             self.0[i] = scale;
         }
@@ -148,8 +143,8 @@ pub(crate) type TransformWireKey = ((u8, u16), (u8, u16), i8);
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct DesiredState {
     overrides: BTreeMap<(u8, u16), Override>, // never sits at None in the map
-    // Game pad moves by motion id, each as `MOVE`'s payload without its flags. All zeros is what the box
-    // holds at rest, so it never sits here.
+    // Controller moves by motion id, each as `MOVE`'s payload without its flags. One that lets go never sits
+    // here.
     moves: BTreeMap<u8, Vec<u8>>,
     // `OUTPUT` payloads by `(class, id)`.
     outputs: BTreeMap<(u8, u16), Vec<u8>>,
@@ -190,6 +185,11 @@ pub(crate) fn send_let_gos(
 }
 
 // Undoes a write to `map`. A key the write removed stays removed.
+// Zeros let go of a stick, trigger, gyro or accelerometer. A finger's are a position, the top left corner.
+pub(crate) fn move_lets_go(fields: &[u8]) -> bool {
+    fields[0] < INJ_MOTION_FIRST_FINGER && fields[1..].iter().all(|&b| b == 0)
+}
+
 fn restore_kept<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, prior: Option<V>) {
     if let Entry::Occupied(mut held) = map.entry(key) {
         match prior {
@@ -215,7 +215,7 @@ struct ClipHeld {
     ring_gen: u64,
     // The box dropped the loaded clip; the next append or clear resets it.
     lost: bool,
-    settings: [u8; 4], // by CLIP_SET id; every default is 0
+    settings: [u16; 4], // by CLIP_SET id; every default is 0
     // Both in the box's order: it runs what one report fires in that order, and the earlier of two equally
     // specific packet triggers wins.
     triggers: Vec<ClipTrigger>,
@@ -288,7 +288,7 @@ impl DesiredState {
         self.clip.lost
     }
 
-    pub(crate) fn clip_setting(&mut self, id: u8, value: u8) {
+    pub(crate) fn clip_setting(&mut self, id: u8, value: u16) {
         if let Some(s) = self.clip.settings.get_mut(id as usize) {
             *s = value;
         }
@@ -378,11 +378,11 @@ impl DesiredState {
         settings: &ClipSettings,
         triggers: &[ClipTrigger],
     ) {
-        let mut scalars = [0u8; 4];
+        let mut scalars = [0u16; 4];
         scalars[CLIP_SET_AUTOLOCK as usize] = blanket_scope(&settings.autolock);
-        scalars[CLIP_SET_LOOP as usize] = settings.loop_ as u8;
-        scalars[CLIP_SET_RETAIN as usize] = settings.retain as u8;
-        scalars[CLIP_SET_RIDE as usize] = settings.ride as u8;
+        scalars[CLIP_SET_LOOP as usize] = settings.loop_.into();
+        scalars[CLIP_SET_RETAIN as usize] = settings.retain.into();
+        scalars[CLIP_SET_RIDE as usize] = settings.ride.into();
         let loaded = ring_holds(status);
         self.clip = ClipHeld {
             loaded,
@@ -412,11 +412,11 @@ impl DesiredState {
         }
     }
 
-    /// Records a pad move for replay, returning what it overwrote. `fields` is `MOVE`'s payload without
-    /// its flags.
+    /// Records a controller move for replay, returning what it overwrote. `fields` is `MOVE`'s payload
+    /// without its flags.
     pub(crate) fn apply_move(&mut self, fields: Vec<u8>) -> Option<Vec<u8>> {
         let motion = fields[0];
-        if fields[1..].iter().all(|&b| b == 0) {
+        if move_lets_go(&fields) {
             self.moves.remove(&motion)
         } else {
             self.moves.insert(motion, fields)
@@ -429,7 +429,7 @@ impl DesiredState {
         restore_kept(&mut self.moves, motion, prior);
     }
 
-    /// Every pad move in force, for the reconnect reapply.
+    /// Every controller move in force, for the reconnect reapply.
     pub(crate) fn held_moves(&self) -> Vec<Vec<u8>> {
         self.moves.values().cloned().collect()
     }
@@ -461,20 +461,12 @@ impl DesiredState {
     // stores block or pass. Stored raw, a scale above full pass would stay here as a lock the box
     // released. A button blanket is one unexpanded row, expanded onto the declared count at
     // reassert (see `held_locks`). Writing one button while the blanket is held expands the blanket
-    // first, so the replay doesn't undo a later single-button release. A pad blanket is expanded at
-    // once, as its ids don't depend on the device.
+    // first, so the replay doesn't undo a later single-button release. A controller or keyboard light blanket
+    // is expanded at once, as its ids don't depend on the device.
     pub(crate) fn apply_lock(&mut self, key: LockKey, scale: i16) -> LockUndo {
         let (class, id, dir) = key;
-        let one_bit = LockShape::of(class, id) == Some(LockShape::Edge);
-        let scale = if !one_bit {
-            scale
-        } else if scale < LOCK_SCALE_PASS {
-            LOCK_SCALE_BLOCK
-        } else {
-            LOCK_SCALE_PASS
-        };
         let mut undo = LockUndo {
-            unlock: scale == LOCK_SCALE_PASS,
+            unlock: true,
             rows: Vec::new(),
             media_order: self.media_order.clone(),
         };
@@ -498,14 +490,21 @@ impl DesiredState {
     // Drops a row with every slot at pass; tracks the media slot order.
     // Writes nothing where the box wouldn't.
     fn write_lock_row(&mut self, class: u8, id: u16, dir: u8, scale: i16, undo: &mut LockUndo) {
-        let taken = |s: &LockShape| Direction::from_u8(dir).is_some_and(|d| s.takes(d, scale));
-        let Some(shape) = LockShape::of(class, id).filter(taken) else {
+        let (Some(target), Some(direction)) = (
+            LockTarget::from_class_id(class, id),
+            Direction::from_u8(dir),
+        ) else {
             return;
         };
+        if !target.kind().takes(direction, scale) {
+            return;
+        }
+        let scale = target.kind().holds(scale);
+        undo.unlock &= scale == LOCK_SCALE_PASS;
         let key = (class, id);
         undo.rows.push((key, self.locks.get(&key).copied()));
         let row = self.locks.entry(key).or_default();
-        row.write(shape, dir, scale);
+        row.write(dir, scale);
         if row.is_clear() {
             self.locks.remove(&key);
             if is_media_slot(class, id) {

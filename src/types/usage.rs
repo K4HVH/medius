@@ -16,12 +16,12 @@ pub enum Class {
     Key = INJ_KEY,
     /// Media / Consumer usage (id = 16-bit Consumer usage).
     Media = INJ_MEDIA,
-    /// Game pad button (id = [`PadButton`]).
+    /// Controller button (id = [`PadButton`]).
     PadButton = CLS_PAD_BTN,
-    /// Finger on a game pad's touchpad (id = [`PadTouch`]).
+    /// Finger on a controller's touchpad (id = [`PadTouch`]).
     PadTouch = CLS_PAD_TOUCH,
-    /// Light on a keyboard (id = HID LED usage), held while it's lit. The PC sets it, so injects and locks
-    /// refuse one: set it with [`output`](crate::Device::output).
+    /// Light on a keyboard (id = HID LED usage), held while it's lit. [`output`](crate::Device::output)
+    /// sets it, not an inject.
     KeyLight = CLS_KEY_LIGHT,
 }
 
@@ -45,19 +45,19 @@ impl Class {
     }
 }
 
-/// Momentary usage: a `(class, id)` pair (button, key, media usage, pad button, pad finger or keyboard
+/// Momentary usage: a `(class, id)` pair (button, key, media usage, controller button, finger or keyboard
 /// light).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Usage {
     /// Input class.
     pub class: Class,
-    /// Class-specific id (button id / HID keycode / 16-bit Consumer usage / pad button / pad finger / HID
+    /// Class-specific id (button id / HID keycode / 16-bit Consumer usage / controller button / finger / HID
     /// LED usage).
     pub id: u16,
 }
 
 impl Usage {
-    /// Usage from an explicit class and id. Injects, locks, clips and transforms refuse a pad id no
+    /// Usage from an explicit class and id. Injects, locks, clips and transforms refuse a controller id no
     /// constant names, and a light outside 1 to 63.
     pub const fn new(class: Class, id: u16) -> Usage {
         Usage { class, id }

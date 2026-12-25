@@ -123,6 +123,7 @@ from medius import (
     RewritePayloadTooLargeError,
     TransformOpFieldsError,
     TransformTableFullError,
+    TransformValueError,
 )
 
 
@@ -447,7 +448,7 @@ def test_the_box_lock_table_answers_query_locks():
         d.scale(x, Direction.BOTH, 50)
         locks = d.query_locks()
         # BOTH writes the fixed pair only; the relative pair keeps passing.
-        assert len(locks.entries) == 2
+        assert [(e.direction, e.scale) for e in locks.entries] == [(Direction.BOTH, 50)]
         assert locks.scale_of(x, Direction.POSITIVE) == 50
         assert locks.scale_of(x, Direction.NEGATIVE) == 50
         assert locks.scale_of(x, Direction.WITH) == LOCK_SCALE_PASS
@@ -473,12 +474,8 @@ def test_a_key_blanket_reports_the_edges_it_blocks():
         assert [(e.is_blanket, e.direction, e.scale) for e in entries] == [
             (True, Direction.POSITIVE, LOCK_SCALE_BLOCK)
         ]
-        # Both edges are two entries, never one BOTH the box is not holding.
         d.lock_all(Blanket.KEYS, Direction.NEGATIVE)
-        assert [e.direction for e in d.query_locks().entries] == [
-            Direction.POSITIVE,
-            Direction.NEGATIVE,
-        ]
+        assert [e.direction for e in d.query_locks().entries] == [Direction.BOTH]
 
 
 def test_a_one_bit_class_stores_the_block_or_pass_it_amounts_to():
@@ -492,16 +489,14 @@ def test_a_one_bit_class_stores_the_block_or_pass_it_amounts_to():
         assert d.query_locks().entries == []
 
 
-def test_a_media_lock_is_sent_and_reported_as_both():
+def test_a_media_lock_is_sent_and_reported_on_the_edge_named():
     mute = LockTarget.usage(Usage.media(0xE2))
     with MockBox() as mock, Device.with_mock(mock) as d:
         d.lock(mute, Direction.PRESS)
         sent = _clip_frames(d, mock, FrameType.LOCK)
         entries = d.query_locks().entries
-    # A media usage has no edges: it is suppressed whole, so the frame carries BOTH rather than an
-    # edge the readback would disagree with.
-    assert sent == [bytes([2, 0xE2, 0x00, 0, 0, 0])]
-    assert [e.direction for e in entries] == [Direction.BOTH]
+    assert sent == [bytes([2, 0xE2, 0x00, 1, 0, 0])]
+    assert [e.direction for e in entries] == [Direction.POSITIVE]
 
 
 def test_a_relative_direction_needs_a_bearing_and_only_an_axis_has_one():
@@ -1249,7 +1244,7 @@ def test_clip_control_frames():
         clip_set = _clip_frames(d, mock, FrameType.CLIP_SET)
         ctrl = _clip_frames(d, mock, FrameType.CLIP_CTRL)
         trig = _clip_frames(d, mock, FrameType.CLIP_TRIGGER)
-    assert clip_set == [bytes([2, 1]), bytes([0, 0x05]), bytes([1, 1])]
+    assert clip_set == [bytes([2, 1, 0]), bytes([0, 0x05, 0]), bytes([1, 1, 0])]
     assert ctrl == [bytes([n]) for n in (0, 2, 3, 4, 5, 1, 6, 7)]
     assert trig == [
         bytes([1, 0x3A, 0x00, 1, 0, 1]),       # bind KEY 0x3A Press Start (present)
@@ -2769,9 +2764,9 @@ def test_a_pan_axis_transform_is_first_class():
 
 def test_transform_validation_errors_have_their_own_exception():
     with MockBox() as mock, Device.with_mock(mock) as d:
-        # A swap exchanges two controls of one kind.
-        with pytest.raises(TransformOpFieldsError):
-            d.transform(Transform.swap(Axis.X, Button.LEFT))
+        # Counts need a level to press a button, and the button an amount to move the axis.
+        with pytest.raises(TransformValueError):
+            d.transform(Transform.swap(Axis.X, Button.LEFT, level=1))
         with pytest.raises(TransformOpFieldsError):
             d.transform(Transform(TransformOp.SWAP, LockTarget.y(), LockTarget.y()))
         with pytest.raises(TransformOpFieldsError):
@@ -2835,7 +2830,7 @@ def test_a_mock_restart_is_recovered_and_the_clip_reports_its_loss():
         assert clip.lost() is True
         # The held press and the retain setting were re-sent to the restarted box.
         assert _clip_frames(d, mock, FrameType.INJECT) == [bytes([0, 3, 0, 1])]
-        assert _clip_frames(d, mock, FrameType.CLIP_SET) == [bytes([2, 1])]
+        assert _clip_frames(d, mock, FrameType.CLIP_SET) == [bytes([2, 1, 0])]
         clip.append(ClipBuilder().move(1, 0))
         assert clip.lost() is False
         clip.close()

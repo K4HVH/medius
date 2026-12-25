@@ -20,7 +20,7 @@ use crate::protocol::opcode::{
 };
 use crate::protocol::opcode::{
     CATCH_CLS_AXIS, CATCH_CLS_BTN, CATCH_CLS_KEY, CATCH_CLS_MEDIA, Q_CLIP_TRIGGERS, Q_TRANSFORMS,
-    TF_F_FULL, TF_UNIT, TRANSFORM_MAX_ENTRIES,
+    TF_F_FULL, TRANSFORM_MAX_ENTRIES,
 };
 use crate::protocol::opcode::{
     CLIP_CFG_F_FINALIZED, CLIP_CFG_F_LOOP, CLIP_CFG_F_RETAIN, CLIP_CFG_F_RIDE, CLIP_COND_ANY_CLASS,
@@ -42,14 +42,16 @@ use crate::types::{PatchSection, TransferOutcome, TransferStage, TransferStatus,
 use sha2::{Digest, Sha256};
 
 use crate::transport::mock::MockTransport;
-use crate::types::lock::{ControlKind, LockShape, blanket_scope, lock_ids};
+use crate::types::lock::{blanket_scope, lock_ids};
+use crate::types::transform::default_amount;
 use crate::types::{
     Axis, Bearing, BearingMode, Caps, CatchClass, CatchEntry, CatchFilter, CatchState, Class,
     ClipAction, ClipPacketTrigger, ClipSettings, ClipState, ClipStatus, ClipTrigger, ClockDomain,
     ClockEstimate, DeviceInfo, DeviceKind, Direction, EmitPace, Health, ImperfectStatus, KbdCaps,
     KeyLight, LockEntry, LockScope, LockTarget, Locks, LogLevel, MouseCaps, PadAxis, PadAxisEvent,
     PadButton, PadCaps, PadMotionEvent, PadOutputEvent, PadOutputValue, PadTouch, PadTouchEvent,
-    Rate, RebootTarget, RenderMode, Rgb, Stats, Touch, TrafficClass, TransformOp, Usage, Version,
+    Rate, RebootTarget, RenderMode, Rgb, Stats, Touch, TrafficClass, Transform, TransformOp, Usage,
+    Version,
 };
 
 #[derive(Debug)]
@@ -501,10 +503,11 @@ pub(crate) struct LockTable {
     key_blanket: u8,
     key_press: [bool; 256],
     key_release: [bool; 256],
-    media: [u16; MEDIA_LOCK_MAX], // 0 = free slot, as the firmware's list holds it
-    media_blanket: bool,
-    // By wire (class, id); a control with every slot at pass has no row.
-    pad: BTreeMap<(u8, u16), [i16; 4]>,
+    media: [[u16; MEDIA_LOCK_MAX]; 2], // press, release; 0 = free slot, as the firmware's lists hold it
+    media_blanket: u8,
+    // The controller's controls and the keyboard's lights by wire (class, id); one with every slot at pass
+    // has no row.
+    rows: BTreeMap<(u8, u16), [i16; 4]>,
 }
 
 impl Default for LockTable {
@@ -514,9 +517,9 @@ impl Default for LockTable {
             key_blanket: 0,
             key_press: [false; 256],
             key_release: [false; 256],
-            media: [0; MEDIA_LOCK_MAX],
-            media_blanket: false,
-            pad: Default::default(),
+            media: [[0; MEDIA_LOCK_MAX]; 2],
+            media_blanket: 0,
+            rows: Default::default(),
         }
     }
 }
@@ -529,6 +532,27 @@ fn slot_mask(dir: u8) -> u8 {
         LOCK_DIR_WITH => 0x04,
         LOCK_DIR_AGAINST => 0x08,
         _ => 0,
+    }
+}
+
+fn edge_scales(press: bool, release: bool) -> [i16; 4] {
+    let held = |on| {
+        if on {
+            LOCK_SCALE_BLOCK
+        } else {
+            LOCK_SCALE_PASS
+        }
+    };
+    [held(press), held(release), LOCK_SCALE_PASS, LOCK_SCALE_PASS]
+}
+
+// A blanket carries the two edge slots only; a relative direction names neither and changes nothing.
+fn set_edges(blanket: &mut u8, dir: u8, on: bool) {
+    let m = slot_mask(dir) & 0x03;
+    if on {
+        *blanket |= m;
+    } else {
+        *blanket &= !m;
     }
 }
 
@@ -590,43 +614,31 @@ impl LockTable {
                     self.set_mouse(LOCK_TGT_BTN_BASE + id as usize, dir, scale);
                 }
             }
+            LOCK_CLS_KEY if id == LOCK_ID_ALL => set_edges(&mut self.key_blanket, dir, on),
             LOCK_CLS_KEY => {
-                if id == LOCK_ID_ALL {
-                    // The blanket carries the two edge slots only; a relative direction names
-                    // neither and is dropped.
-                    let m = slot_mask(dir) & 0x03;
-                    if m == 0 {
-                        return;
-                    }
-                    if on {
-                        self.key_blanket |= m;
-                    } else {
-                        self.key_blanket &= !m;
-                    }
-                } else {
-                    let u = (id & 0xFF) as usize;
-                    if u < 0x04 {
-                        return;
-                    }
-                    if dir == LOCK_DIR_BOTH || dir == LOCK_DIR_POS {
-                        self.key_press[u] = on;
-                    }
-                    if dir == LOCK_DIR_BOTH || dir == LOCK_DIR_NEG {
-                        self.key_release[u] = on;
-                    }
+                if !(0x04..=0xFF).contains(&id) {
+                    return;
+                }
+                let edges = slot_mask(dir);
+                if edges & 0x01 != 0 {
+                    self.key_press[usize::from(id)] = on;
+                }
+                if edges & 0x02 != 0 {
+                    self.key_release[usize::from(id)] = on;
                 }
             }
-            LOCK_CLS_MEDIA => {
-                // A media usage is suppressed whole; the direction byte is ignored.
-                if id == LOCK_ID_ALL {
-                    self.media_blanket = on;
-                } else if id != 0 {
+            LOCK_CLS_MEDIA if id == LOCK_ID_ALL => set_edges(&mut self.media_blanket, dir, on),
+            LOCK_CLS_MEDIA if id != 0 => {
+                for (edge, list) in self.media.iter_mut().enumerate() {
+                    if slot_mask(dir) & (1 << edge) == 0 {
+                        continue;
+                    }
                     if !on {
-                        for slot in self.media.iter_mut().filter(|s| **s == id) {
+                        for slot in list.iter_mut().filter(|s| **s == id) {
                             *slot = 0;
                         }
-                    } else if !self.media.contains(&id)
-                        && let Some(slot) = self.media.iter_mut().find(|s| **s == 0)
+                    } else if !list.contains(&id)
+                        && let Some(slot) = list.iter_mut().find(|s| **s == 0)
                     {
                         *slot = id;
                     }
@@ -636,42 +648,36 @@ impl LockTable {
         }
     }
 
-    // A pad class (§3.8). A blanket skips the controls that don't take the frame, and a control the
-    // pad lacks is a no-op.
-    fn apply_pad(&mut self, class: u8, id: u16, dir: u8, scale: i16, pad: &PadCaps) {
+    // A controller class or a keyboard's lights. A blanket skips the switches that don't take the frame, and
+    // a control the device lacks is a no-op.
+    fn apply_row(&mut self, class: u8, id: u16, dir: u8, scale: i16, caps: &Caps) {
         let Some(direction) = Direction::from_u8(dir) else {
             return;
         };
-        for id in lock_ids(class, id).filter(|&id| pad_has(pad, class, id)) {
-            let Some(shape) = LockShape::of(class, id).filter(|s| s.takes(direction, scale)) else {
+        for id in lock_ids(class, id).filter(|&id| declares(caps, class, id)) {
+            let Some(kind) = LockTarget::from_class_id(class, id)
+                .map(LockTarget::kind)
+                .filter(|k| k.takes(direction, scale))
+            else {
                 continue;
             };
-            let v = match shape {
-                LockShape::Edge if scale < LOCK_SCALE_PASS => LOCK_SCALE_BLOCK,
-                LockShape::Edge => LOCK_SCALE_PASS,
-                _ => scale,
-            };
-            let row = self.pad.entry((class, id)).or_insert([LOCK_SCALE_PASS; 4]);
-            for (slot, &d) in row.iter_mut().zip(&SLOT_DIRS) {
-                let relative = d == LOCK_DIR_WITH || d == LOCK_DIR_AGAINST;
-                if d == dir {
-                    *slot = v;
-                } else if dir == LOCK_DIR_BOTH && relative {
-                    *slot = LOCK_SCALE_PASS;
-                } else if dir == LOCK_DIR_BOTH && (d == LOCK_DIR_POS || shape.has_negative_side()) {
-                    *slot = v;
-                }
+            let v = kind.holds(scale);
+            let row = self.rows.entry((class, id)).or_insert([LOCK_SCALE_PASS; 4]);
+            if dir == LOCK_DIR_BOTH {
+                *row = [v, v, LOCK_SCALE_PASS, LOCK_SCALE_PASS];
+            } else {
+                row[usize::from(dir) - 1] = v;
             }
             if *row == [LOCK_SCALE_PASS; 4] {
-                self.pad.remove(&(class, id));
+                self.rows.remove(&(class, id));
             }
         }
     }
 
-    // As `reported`, for a pad: each stick's X and Y share the lower relative scale.
-    fn pad_reported(&self, class: u8, id: u16, slot: usize, vector: bool) -> i16 {
+    // As `reported`, for a controller: each stick's X and Y share the lower relative scale.
+    fn row_reported(&self, class: u8, id: u16, slot: usize, vector: bool) -> i16 {
         let scale = |id| {
-            self.pad
+            self.rows
                 .get(&(class, id))
                 .map_or(LOCK_SCALE_PASS, |r| r[slot])
         };
@@ -696,56 +702,55 @@ impl LockTable {
     pub(crate) fn pack(&self, mode: BearingMode) -> Locks {
         let vector = mode == BearingMode::Vector;
         let mut out: Vec<LockEntry> = Vec::new();
-        let mut push = |scope: LockScope, direction: u8, scale: i16| {
-            if out.len() < RESP_LOCKS_MAXN {
-                out.push(LockEntry {
-                    scope,
-                    direction: Direction::from_u8(direction).expect("slot direction"),
-                    scale,
-                });
+        // One entry at `Both` for a control the same both ways, else one a direction that doesn't pass.
+        let mut push = |scope: LockScope, scales: [i16; 4]| {
+            let both = matches!(scales, [p, n, LOCK_SCALE_PASS, LOCK_SCALE_PASS] if p == n);
+            let dirs: &[u8] = if both { &[LOCK_DIR_BOTH] } else { &SLOT_DIRS };
+            for (&dir, scale) in dirs.iter().zip(scales) {
+                if scale != LOCK_SCALE_PASS && out.len() < RESP_LOCKS_MAXN {
+                    out.push(LockEntry {
+                        scope,
+                        direction: Direction::from_u8(dir).expect("slot direction"),
+                        scale,
+                    });
+                }
             }
         };
         for t in 0..LOCK_TGT_COUNT {
-            for (slot, &dir) in SLOT_DIRS.iter().enumerate() {
-                let scale = self.reported(t, slot, vector);
-                if scale == LOCK_SCALE_PASS {
-                    continue;
-                }
-                let target = if t < LOCK_TGT_BTN_BASE {
-                    LockTarget::Axis(match t {
-                        0 => Axis::X,
-                        1 => Axis::Y,
-                        2 => Axis::Wheel,
-                        _ => Axis::Pan,
-                    })
-                } else {
-                    LockTarget::Usage(Usage::new(Class::Button, (t - LOCK_TGT_BTN_BASE) as u16))
-                };
-                push(LockScope::Target(target), dir, scale);
-            }
-        }
-        for (bit, dir) in [(0x01, LOCK_DIR_POS), (0x02, LOCK_DIR_NEG)] {
-            if self.key_blanket & bit != 0 {
-                push(LockScope::Blanket(Class::Key), dir, LOCK_SCALE_BLOCK);
-            }
-        }
-        // Media (bounded at MEDIA_LOCK_MAX) before the unbounded granular keys, so keys cannot crowd
-        // media out at the entry cap. A media usage is suppressed whole, so it reports Both.
-        if self.media_blanket {
+            let target = if t < LOCK_TGT_BTN_BASE {
+                LockTarget::Axis(match t {
+                    0 => Axis::X,
+                    1 => Axis::Y,
+                    2 => Axis::Wheel,
+                    _ => Axis::Pan,
+                })
+            } else {
+                LockTarget::Usage(Usage::new(Class::Button, (t - LOCK_TGT_BTN_BASE) as u16))
+            };
             push(
-                LockScope::Blanket(Class::Media),
-                LOCK_DIR_BOTH,
-                LOCK_SCALE_BLOCK,
+                LockScope::Target(target),
+                std::array::from_fn(|slot| self.reported(t, slot, vector)),
             );
         }
-        for &id in self.media.iter().filter(|&&id| id != 0) {
+        for (class, blanket) in [
+            (Class::Key, self.key_blanket),
+            (Class::Media, self.media_blanket),
+        ] {
+            push(
+                LockScope::Blanket(class),
+                edge_scales(blanket & 1 != 0, blanket & 2 != 0),
+            );
+        }
+        let [press, release] = &self.media;
+        let release_only = release.iter().filter(|id| !press.contains(id));
+        for &id in press.iter().chain(release_only).filter(|&&id| id != 0) {
             push(
                 LockScope::Target(LockTarget::Usage(Usage::new(Class::Media, id))),
-                LOCK_DIR_BOTH,
-                LOCK_SCALE_BLOCK,
+                edge_scales(press.contains(&id), release.contains(&id)),
             );
         }
         for class in [
+            CLS_KEY_LIGHT,
             CLS_PAD_AXIS,
             CLS_PAD_MOTION,
             CLS_PAD_TOUCH,
@@ -753,25 +758,22 @@ impl LockTable {
             CLS_PAD_BTN,
         ] {
             for id in lock_ids(class, LOCK_ID_ALL) {
-                for (slot, &dir) in SLOT_DIRS.iter().enumerate() {
-                    let scale = self.pad_reported(class, id, slot, vector);
-                    if scale != LOCK_SCALE_PASS {
-                        let target = LockTarget::from_class_id(class, id).expect("a named id");
-                        push(LockScope::Target(target), dir, scale);
-                    }
-                }
+                let target = LockTarget::from_class_id(class, id).expect("a named id");
+                push(
+                    LockScope::Target(target),
+                    std::array::from_fn(|slot| self.row_reported(class, id, slot, vector)),
+                );
             }
         }
-        // Granular keys last, on what is left of the cap; past it they truncate with no signal, so
-        // nothing bounded follows them.
+        // Granular keys last, on what is left of the cap; past it they truncate with no signal.
         for u in 0..256u16 {
-            let usage = LockScope::Target(LockTarget::Usage(Usage::new(Class::Key, u)));
-            if self.key_press[u as usize] {
-                push(usage, LOCK_DIR_POS, LOCK_SCALE_BLOCK);
-            }
-            if self.key_release[u as usize] {
-                push(usage, LOCK_DIR_NEG, LOCK_SCALE_BLOCK);
-            }
+            push(
+                LockScope::Target(LockTarget::Usage(Usage::new(Class::Key, u))),
+                edge_scales(
+                    self.key_press[usize::from(u)],
+                    self.key_release[usize::from(u)],
+                ),
+            );
         }
         Locks::from_entries(out)
     }
@@ -818,8 +820,8 @@ impl State {
         }
         let (class, id, dir) = (p[0], u16::from_le_bytes([p[1], p[2]]), p[3]);
         let scale = i16::from_le_bytes([p[4], p[5]]);
-        if (CLS_PAD_BTN..=CLS_PAD_OUT).contains(&class) {
-            self.table.apply_pad(class, id, dir, scale, &self.caps.pad);
+        if (CLS_PAD_BTN..=CLS_KEY_LIGHT).contains(&class) {
+            self.table.apply_row(class, id, dir, scale, &self.caps);
         } else {
             let n_buttons = self.caps.mouse.n_buttons;
             self.table.apply(class, id, dir, scale, n_buttons);
@@ -969,7 +971,7 @@ impl State {
         }
         let mut row = p.to_vec();
         row.resize(CLIP_TRIG_ENTRY, 0);
-        let Some(t) = ClipTrigger::from_row(&row) else {
+        let Some(t) = ClipTrigger::from_row(&row).map(ClipTrigger::as_held) else {
             return;
         };
         if !set {
@@ -995,7 +997,7 @@ impl State {
     fn script_clip_triggers(&mut self, triggers: Vec<ClipTrigger>) {
         self.clip_triggers.clear();
         for t in triggers {
-            self.set_clip_trigger(t);
+            self.set_clip_trigger(t.as_held());
         }
     }
 
@@ -1341,7 +1343,7 @@ impl State {
         out
     }
 
-    // Modelled on the box's transform table (§3.15). A transform is faithful, so it runs whatever the
+    // Modelled on the box's transform table. A transform is faithful, so it runs whatever the
     // opt-in.
     fn apply_transform_frame(&mut self, p: &[u8]) {
         if p.len() != 8 && p.len() != 16 {
@@ -1378,9 +1380,8 @@ impl State {
             return;
         };
         (t.level, t.amount) = (level, amount);
-        if !self.transform_control_present(t.source.0, t.source.1)
-            || !self.transform_control_present(t.dest.0, t.dest.1)
-        {
+        let declared = |(class, id)| self.clone_up && declares(&self.caps, class, id);
+        if !declared(t.source) || !declared(t.dest) {
             return;
         }
         let key = |t: &MockTransform| (t.source, t.dest, t.level.signum());
@@ -1388,34 +1389,6 @@ impl State {
             Some(i) => self.transforms[i] = t,
             None if self.transforms.len() >= TRANSFORM_MAX_ENTRIES => self.transform_full = true,
             None => self.transforms.push(t),
-        }
-    }
-
-    // Which controls the clone declares, over RESP(CAPS): an axis when its flag is set, a button under
-    // the declared count and the box's ceiling, a key with a keyboard collection bound, media with a
-    // consumer collection, a pad control when its bit is set.
-    fn transform_control_present(&self, cls: u8, id: u16) -> bool {
-        if !self.clone_up {
-            return false;
-        }
-        match cls {
-            CATCH_CLS_AXIS => match id {
-                0 => self.caps.mouse.has_x,
-                1 => self.caps.mouse.has_y,
-                2 => self.caps.mouse.has_wheel,
-                3 => self.caps.mouse.pan,
-                _ => false,
-            },
-            CATCH_CLS_BTN => id < self.caps.mouse.n_buttons as u16 && id < MAX_BUTTONS as u16,
-            // A keycode below 0x04 is no key, and the field is a byte wide; media usage 0 is no usage.
-            CATCH_CLS_KEY => self.caps.keyboard.n_keys > 0 && (0x04..=0xFF).contains(&id),
-            CATCH_CLS_MEDIA => self.caps.keyboard.has_consumer && id != 0,
-            // A finger's axes are ids 2 to 5, two to a finger.
-            CLS_PAD_TOUCH if id >= 2 => pad_has(&self.caps.pad, cls, (id - 2) / 2),
-            CLS_KEY_LIGHT => {
-                KeyLight::from_u16(id).is_some_and(|l| self.caps.keyboard.has_light(l))
-            }
-            _ => pad_has(&self.caps.pad, cls, id),
         }
     }
 
@@ -1563,7 +1536,30 @@ impl State {
     }
 }
 
-// Whether the pad has the control, by its bit in RESP(CAPS).
+// Which controls the clone declares, over RESP(CAPS): an axis when its flag is set, a button under the
+// declared count and the box's ceiling, a key with a keyboard collection bound, media with a consumer
+// collection, a controller's control or a light when its bit is set.
+fn declares(caps: &Caps, class: u8, id: u16) -> bool {
+    match class {
+        CATCH_CLS_AXIS => match id {
+            0 => caps.mouse.has_x,
+            1 => caps.mouse.has_y,
+            2 => caps.mouse.has_wheel,
+            3 => caps.mouse.pan,
+            _ => false,
+        },
+        CATCH_CLS_BTN => id < caps.mouse.n_buttons as u16 && id < MAX_BUTTONS as u16,
+        // A keycode below 0x04 is no key, and the field is a byte wide; media usage 0 is no usage.
+        CATCH_CLS_KEY => caps.keyboard.n_keys > 0 && (0x04..=0xFF).contains(&id),
+        CATCH_CLS_MEDIA => caps.keyboard.has_consumer && id != 0,
+        // A finger's axes are ids 2 to 5, two to a finger.
+        CLS_PAD_TOUCH if id >= 2 => pad_has(&caps.pad, class, (id - 2) / 2),
+        CLS_KEY_LIGHT => KeyLight::from_u16(id).is_some_and(|l| caps.keyboard.has_light(l)),
+        _ => pad_has(&caps.pad, class, id),
+    }
+}
+
+// Whether the controller has the control, by its bit in RESP(CAPS).
 fn pad_has(pad: &PadCaps, class: u8, id: u16) -> bool {
     let mask = match class {
         CLS_PAD_BTN => pad.buttons,
@@ -1854,7 +1850,7 @@ fn clip_status_payload(c: &ClipStatus, cfg: &ClipSettings, packets: &PacketTrigg
     for u in held {
         u.push_le(&mut p);
     }
-    p.push(blanket_scope(&cfg.autolock));
+    p.extend_from_slice(&blanket_scope(&cfg.autolock).to_le_bytes());
     let flags = (if cfg.loop_ { CLIP_CFG_F_LOOP } else { 0 })
         | (if cfg.retain { CLIP_CFG_F_RETAIN } else { 0 })
         | (if cfg.finalized {
@@ -1913,20 +1909,20 @@ fn rewrite_admissible(cls: u8, action: u8, offset: u16, payload: &[u8]) -> bool 
     }
 }
 
-// The level and amount the box stores, or `None` for a frame it refuses, mirroring its transform table.
+// The level and amount the box stores, or `None` for a frame it refuses.
 fn transform_values(t: MockTransform, full: bool) -> Option<(i32, i32)> {
-    let kind = |(class, id)| LockTarget::from_class_id(class, id)?.kind();
-    let (source, dest) = (kind(t.source)?, kind(t.dest)?);
-    let swap = TransformOp::from_u8(t.op)? == TransformOp::Swap;
-    if t.source == t.dest || (swap && source != dest) {
+    let control = |(class, id)| LockTarget::from_class_id(class, id);
+    let (source, dest) = (control(t.source)?, control(t.dest)?);
+    let op = TransformOp::from_u8(t.op)?;
+    if !op.admits(source, dest) {
         return None;
     }
-    let to_switch = dest == ControlKind::Switch;
     if !full {
-        return (source == dest).then_some((0, if to_switch { 0 } else { TF_UNIT }));
+        return (source.kind() == dest.kind()).then(|| (0, default_amount(source, dest)));
     }
-    let takes_level = to_switch && source != ControlKind::Switch;
-    ((t.level != 0) == takes_level && (t.amount != 0) != to_switch).then_some((t.level, t.amount))
+    let given = Transform::new(op, source, dest);
+    ((t.level != 0) == given.takes_level() && (t.amount != 0) == given.takes_amount())
+        .then_some((t.level, t.amount))
 }
 
 fn transforms_resp_payload(st: &State) -> Vec<u8> {
@@ -2590,8 +2586,8 @@ impl MockBox {
         self
     }
 
-    /// Set the game pad half of the [`Caps`] reply to `QUERY(CAPS)` (builder style). The mock's locks and
-    /// transforms on a pad control need its bit set here.
+    /// Set the controller half of the [`Caps`] reply to `QUERY(CAPS)` (builder style). The mock's locks and
+    /// transforms on one of its controls need that control's bit set here.
     #[must_use]
     pub fn with_pad_caps(self, pad: PadCaps) -> Self {
         self.state.lock().caps.pad = pad;
@@ -3029,14 +3025,14 @@ impl MockBox {
         st.native.usages.insert(class, usages.to_vec());
     }
 
-    /// Push a `PAD_EVENT` with a game pad's sticks and triggers; surfaces as
+    /// Push a `PAD_EVENT` with a controller's sticks and triggers; surfaces as
     /// [`CatchEvent::PadAxes`](crate::CatchEvent).
     pub fn push_pad_axes(&self, seq: u8, event: PadAxisEvent) {
         self.state.lock().native.axes = Some(event);
         self.push_pad(seq, &pad_axes_payload(&event));
     }
 
-    /// Push a `PAD_EVENT` with a game pad's gyro and accelerometer; surfaces as
+    /// Push a `PAD_EVENT` with a controller's gyro and accelerometer; surfaces as
     /// [`CatchEvent::PadMotion`](crate::CatchEvent).
     pub fn push_pad_motion(&self, seq: u8, event: PadMotionEvent) {
         self.push_pad(seq, &pad_motion_payload(&event));

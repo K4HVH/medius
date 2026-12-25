@@ -10,7 +10,7 @@ use super::Device;
 use super::catch::EventStream;
 use super::closer::StreamCloser;
 
-/// Live stream of decoded [`InputEvent`]s: press and release edges, motion, and a game pad's values.
+/// Live stream of decoded [`InputEvent`]s: press and release edges, motion, and a controller's values.
 ///
 /// An [`EventStream`] subscription with held-usage snapshots decoded into edges. What is held when the
 /// stream starts gives no press: a receive adds it to [`Self::held`], and its release is an event. A usage
@@ -239,7 +239,7 @@ impl Iterator for InputStream {
 }
 
 impl Device {
-    /// Subscribe to decoded input: press and release edges, motion, and a game pad's values.
+    /// Subscribe to decoded input: press and release edges, motion, and a controller's values.
     ///
     /// ```no_run
     /// # use medius::{CatchFilter, Device, Input, Key};

@@ -5,9 +5,9 @@ use crate::types::{Axis, ClockDomain, Direction, PadTouch, Touch, Usage};
 /// One thing the real device did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Input {
-    /// A button, key, media usage, pad button or pad finger went down.
+    /// A button, key, media usage, controller button or finger went down.
     Press(Usage),
-    /// A button, key, media usage, pad button or pad finger came up.
+    /// A button, key, media usage, controller button or finger came up.
     Release(Usage),
     /// A relative-motion report. Deltas are per report, not cumulative.
     Motion {
@@ -20,7 +20,7 @@ pub enum Input {
         /// AC Pan (horizontal-scroll) delta (right positive).
         pan: i16,
     },
-    /// A game pad's sticks and triggers, after one of them changed. An axis the pad lacks reads 0.
+    /// A controller's sticks and triggers, after one of them changed. An axis the controller lacks reads 0.
     PadAxes {
         /// Left stick X (right positive).
         left_x: i16,
@@ -35,7 +35,7 @@ pub enum Input {
         /// Right trigger (0 at rest, 65535 fully pulled).
         right_trigger: u16,
     },
-    /// A game pad's gyro, in thousandths of a degree a second, and accelerometer, in millionths of g.
+    /// A controller's gyro, in thousandths of a degree a second, and accelerometer, in millionths of g.
     PadMotion {
         gyro_x: i32,
         gyro_y: i32,
@@ -44,11 +44,11 @@ pub enum Input {
         accel_y: i32,
         accel_z: i32,
     },
-    /// A finger's contact or position on a game pad's touchpad.
+    /// A finger's contact or position on a controller's touchpad.
     PadTouch {
         /// Which finger.
         finger: PadTouch,
-        /// Whether the finger is on the pad.
+        /// Whether the finger is on the touchpad.
         down: bool,
         /// Its position, or its last one once it lifts.
         at: Touch,

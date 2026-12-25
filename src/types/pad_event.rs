@@ -10,7 +10,7 @@ use crate::types::{
     CatchEvent, ClockDomain, PadHaptic, PadMotor, PadOutput, PadTouch, PadTrigger, Rgb, Touch,
 };
 
-/// Stick and trigger catch event, a `PAD_EVENT` frame (§4.19). Carries all six; an axis the pad lacks
+/// Stick and trigger catch event, a `PAD_EVENT` frame. Carries all six; an axis the controller lacks
 /// reads 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PadAxisEvent {
@@ -47,7 +47,7 @@ impl PadAxisEvent {
     }
 }
 
-/// Gyro and accelerometer catch event, a `PAD_EVENT` frame (§4.19). Carries all six; an axis the pad
+/// Gyro and accelerometer catch event, a `PAD_EVENT` frame. Carries all six; an axis the controller
 /// lacks reads 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PadMotionEvent {
@@ -94,13 +94,13 @@ pub struct PadTouchEvent {
     pub clock: ClockDomain,
     /// Which finger.
     pub finger: PadTouch,
-    /// Whether the finger is on the pad.
+    /// Whether the finger is on the touchpad.
     pub down: bool,
     /// Its position, or its last one once it lifts.
     pub at: Touch,
 }
 
-/// Game pad output catch event, a `PAD_EVENT` frame (§4.19).
+/// Controller output catch event, a `PAD_EVENT` frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PadOutputEvent {
     /// When the game's write arrived, or the box sent the starting state, in the device chip's microseconds.
@@ -132,7 +132,7 @@ pub enum PadOutputValue {
     },
     /// Loudest audio sample since the event before.
     Haptic {
-        /// Which actuator.
+        /// Which haptic.
         haptic: PadHaptic,
         /// 0 to 32768.
         peak: u16,
@@ -168,6 +168,19 @@ impl PadOutputValue {
             PadOutputValue::Player(_) => PadOutput::LightPlayer,
             PadOutputValue::Mute(_) => PadOutput::LightMute,
             PadOutputValue::Guide(_) => PadOutput::LightGuide,
+        }
+    }
+
+    // What a lock, a transform and a clip trigger read it as.
+    pub(crate) fn number(self) -> i32 {
+        match self {
+            PadOutputValue::Motor { level, .. } => level.into(),
+            PadOutputValue::Haptic { peak, .. } => peak.into(),
+            PadOutputValue::Effect { effect, .. } => effect.strength.into(),
+            PadOutputValue::Colour(Rgb(r, g, b)) => r.max(g).max(b).into(),
+            PadOutputValue::Player(v) | PadOutputValue::Mute(v) | PadOutputValue::Guide(v) => {
+                v.into()
+            }
         }
     }
 }

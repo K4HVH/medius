@@ -35,15 +35,10 @@ fn refuse_trigger<T>(reason: &'static str) -> Result<T> {
     Err(Error::ClipTrigger { reason })
 }
 
-fn validate_trigger_key(on: ClipSource, edge: Edge) -> Result<()> {
+fn validate_trigger_source(on: ClipSource) -> Result<()> {
     match on {
         // 0xFFFF is any usage of the class.
-        ClipSource::Usage(u) if u.id == CLIP_COND_ANY_ID => Ok(()),
-        ClipSource::Usage(u) => validate_table_usage(u),
-        ClipSource::Axis(_) if edge != Edge::Press => {
-            refuse_trigger("on a mouse axis takes only Edge::Press")
-        }
-        _ if edge == Edge::Both => refuse_trigger("takes Edge::Both only on a usage"),
+        ClipSource::Usage(u) if u.id != CLIP_COND_ANY_ID => validate_table_usage(u),
         _ => Ok(()),
     }
 }
@@ -59,7 +54,7 @@ fn validate_trigger_level(on: ClipSource, level: i32) -> Result<()> {
 // What the box requires to hold a trigger. Recording one it refuses would keep the link open for a trigger
 // the box lacks.
 fn validate_trigger(t: &ClipTrigger) -> Result<()> {
-    validate_trigger_key(t.on, t.edge)?;
+    validate_trigger_source(t.on)?;
     validate_trigger_level(t.on, t.level)?;
     if t.consume && matches!(t.on, ClipSource::Bus(_)) {
         return refuse_trigger("can't hide a bus event");
@@ -380,7 +375,7 @@ impl ClipHandle {
     // Recorded once the frame is sent, under the guard a reconnect holds while reading the clip
     // back, so a set and a read-back never interleave. A value back at its default, an unbind or a
     // clear is recorded whether it's sent or not.
-    fn set(&self, id: u8, value: u8) -> Result<()> {
+    fn set(&self, id: u8, value: u16) -> Result<()> {
         let guard = self.link.state_guard();
         let payload = clip_set_payload(id, value);
         if value == 0 {
@@ -394,30 +389,26 @@ impl ClipHandle {
 
     // --- Scalar settings (`CLIP_SET`). Set `retain` before the first `append`. ---
 
-    /// Auto-lock these native input groups while the clip plays (clip-owned, released on stop). The
-    /// box reads the scope as playback starts. Fire-and-forget. [`Blanket::PadMotors`] gives
-    /// [`Error::AutolockBlanket`](crate::Error::AutolockBlanket): motors aren't input.
+    /// Auto-lock these groups while the clip plays (clip-owned, released on stop). The box reads the scope
+    /// as playback starts. Fire-and-forget.
     pub fn set_autolock(&self, scope: &[Blanket]) -> Result<()> {
-        if let Some(&what) = scope.iter().find(|&&b| blanket_scope(&[b]) == 0) {
-            return Err(Error::AutolockBlanket { what });
-        }
         self.set(CLIP_SET_AUTOLOCK, blanket_scope(scope))
     }
 
     /// Loop playback at the clip end (retained mode only). Fire-and-forget.
     pub fn set_loop(&self, on: bool) -> Result<()> {
-        self.set(CLIP_SET_LOOP, on as u8)
+        self.set(CLIP_SET_LOOP, on.into())
     }
 
     /// Retain the loaded clip so it can rewind and replay (`false` = streaming, the default). Set
     /// before the first [`append`](Self::append). Fire-and-forget.
     pub fn set_retain(&self, on: bool) -> Result<()> {
-        self.set(CLIP_SET_RETAIN, on as u8)
+        self.set(CLIP_SET_RETAIN, on.into())
     }
 
     /// Make clip motion ride native reports (`false` = emitted at once, the default). Fire-and-forget.
     pub fn set_ride(&self, on: bool) -> Result<()> {
-        self.set(CLIP_SET_RIDE, on as u8)
+        self.set(CLIP_SET_RIDE, on.into())
     }
 
     // --- Trigger set (`CLIP_TRIGGER`): triggers on a control or bus event keyed by `(on, edge, level's
@@ -427,13 +418,13 @@ impl ClipHandle {
     /// box, no host round trip. Fire-and-forget.
     ///
     /// Refused with [`Error::ClipTrigger`](crate::Error::ClipTrigger), as the box would refuse: a number
-    /// with no level, or a level on a usage or bus event; [`Edge::Both`] on anything but a usage;
-    /// [`Edge::Release`] on a mouse axis; [`consume`](ClipTrigger::consume) on a bus event;
+    /// with no level, or a level on a usage or bus event; [`consume`](ClipTrigger::consume) on a bus event;
     /// [`once_per_run`](ClipTrigger::once_per_run) on anything but a mouse axis. A usage no device has gives
     /// [`Error::UnknownId`](crate::Error::UnknownId). Past [`CLIP_TRIG_MAX`](crate::CLIP_TRIG_MAX), the box
     /// drops a new one with no reply.
     pub fn bind(&self, trigger: ClipTrigger) -> Result<()> {
         validate_trigger(&trigger)?;
+        let trigger = trigger.as_held();
         let guard = self.link.state_guard();
         guard.set(FrameType::ClipTrigger, &bind_payload(&trigger))?;
         self.link.desired().lock().clip_bind(trigger);
@@ -443,7 +434,7 @@ impl ClipHandle {
     /// Remove the triggers on `on`'s `edge`, at any level. Fire-and-forget.
     pub fn unbind(&self, on: impl Into<ClipSource>, edge: Edge) -> Result<()> {
         let on = on.into();
-        validate_trigger_key(on, edge)?;
+        validate_trigger_source(on)?;
         self.send_unbind(on, edge, None)
     }
 
@@ -451,13 +442,14 @@ impl ClipHandle {
     /// side of 0. Fire-and-forget.
     pub fn unbind_past(&self, on: impl Into<ClipSource>, edge: Edge, level: i32) -> Result<()> {
         let on = on.into();
-        validate_trigger_key(on, edge)?;
+        validate_trigger_source(on)?;
         validate_trigger_level(on, level)?;
         self.send_unbind(on, edge, on.has_level().then_some(level))
     }
 
     fn send_unbind(&self, on: ClipSource, edge: Edge, level: Option<i32>) -> Result<()> {
         let (class, id) = on.class_id();
+        let edge = on.edge(edge);
         let guard = self.link.state_guard();
         self.link
             .desired()

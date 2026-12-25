@@ -78,7 +78,6 @@ from ._enums import (
     TransformOp,
 )
 from ._errors import (
-    AutolockBlanketError,
     BadProtoVerError,
     CaptureNotApplicableError,
     CatchTableFullError,
@@ -93,7 +92,6 @@ from ._errors import (
     HalfEdgeInputFilterError,
     ImperfectRequiredError,
     InvalidArgError,
-    LockDirectionError,
     LockScaleRangeError,
     LockScaleUsageError,
     IoError,
@@ -351,8 +349,6 @@ __all__ = [
     "ImperfectRequiredError",
     "LockScaleRangeError",
     "LockScaleUsageError",
-    "LockDirectionError",
-    "AutolockBlanketError",
     "RewriteMaskLengthError",
     "RewriteActionClassError",
     "RewritePayloadTooLargeError",

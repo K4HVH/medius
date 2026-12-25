@@ -725,7 +725,7 @@ impl AsyncDevice {
         self.dev().clear_transforms()
     }
 
-    /// `TRANSFORM`: exchange two controls of one kind; see [`Device::transform_swap`].
+    /// `TRANSFORM`: exchange two controls; see [`Device::transform_swap`].
     pub fn transform_swap(&self, a: impl Into<LockTarget>, b: impl Into<LockTarget>) -> Result<()> {
         self.dev().transform_swap(a, b)
     }
@@ -820,7 +820,7 @@ impl AsyncDevice {
         Ok(Device::find_keyboard_box()?.into_async())
     }
 
-    /// Open the first box cloning a game pad; see [`Device::find_pad_box`].
+    /// Open the first box cloning a controller; see [`Device::find_pad_box`].
     pub fn find_pad_box() -> Result<AsyncDevice> {
         Ok(Device::find_pad_box()?.into_async())
     }

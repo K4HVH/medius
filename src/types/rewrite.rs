@@ -16,7 +16,7 @@ use crate::types::Direction;
 /// Traffic class a rewrite rule may address (§3.14).
 ///
 /// `CATCH`'s traffic classes in the write direction: exactly the set the box rewrites. The
-/// parsed-input, pad output and bus classes have no variant. [`Any`](RewriteClass::Any) acts at every
+/// parsed-input, controller output and bus classes have no variant. [`Any`](RewriteClass::Any) acts at every
 /// surface a packet crosses.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

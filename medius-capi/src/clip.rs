@@ -206,7 +206,7 @@ fn pad_move(f: ClipFrame, motion: Motion) -> ClipFrame {
 
 /// Move a stick from this frame on, as `medius_device_move_stick_now` does. When the clip ends or stops, each
 /// control it moved goes back to what the `medius_device_move_*` calls last set. `medius_clip_append`
-/// refuses a frame with more than `MEDIUS_CLIP_MOVES_MAX` pad moves
+/// refuses a frame with more than `MEDIUS_CLIP_MOVES_MAX` controller moves
 /// (`MEDIUS_STATUS_ERR_CLIP_FRAME_COUNT`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_frame_move_stick(
@@ -661,28 +661,20 @@ pub unsafe extern "C" fn medius_clip_append(
     })
 }
 
-/// Set the autolock scope: the input groups `scope` points at (NULL / 0 = none). The box reads it as
-/// playback starts. Each entry takes a `MEDIUS_BLANKET_*` constant; `MEDIUS_BLANKET_PAD_MOTORS` is
-/// `MEDIUS_STATUS_ERR_AUTOLOCK_BLANKET`, and any other value `MEDIUS_STATUS_ERR_INVALID_ARG`.
+/// Set the autolock scope: the groups the box locks while the clip plays, a bit `1 << MEDIUS_BLANKET_*` each
+/// (0 = none). The box reads it as playback starts. A bit no group has gives `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_set_autolock(
     clip: *mut MediusClip,
-    scope: *const u8,
-    scope_len: usize,
+    scope: u16,
 ) -> MediusStatus {
     guard_status(|| {
         if clip.is_null() {
             return fail(MediusStatus::ErrInvalidArg, "null clip handle");
         }
-        let mut groups: Vec<medius::Blanket> = Vec::new();
-        if !scope.is_null() {
-            for i in 0..scope_len {
-                let Some(b) = crate::convert::blanket_from_c(unsafe { *scope.add(i) }) else {
-                    return fail(MediusStatus::ErrInvalidArg, "invalid blanket group");
-                };
-                groups.push(b);
-            }
-        }
+        let Some(groups) = crate::convert::blankets_from_bits(scope) else {
+            return fail(MediusStatus::ErrInvalidArg, "invalid blanket group");
+        };
         status_of(unsafe { &(*clip).inner }.set_autolock(&groups))
     })
 }
@@ -713,8 +705,6 @@ pub unsafe extern "C" fn medius_clip_set_ride(clip: *mut MediusClip, on: u8) -> 
 /// `medius_last_error_message` says why:
 ///
 /// - a number with no `level`, or a `level` on a usage or bus event;
-/// - `MEDIUS_EDGE_BOTH` on anything but a usage;
-/// - any edge but `MEDIUS_EDGE_PRESS` on a mouse axis;
 /// - `consume` on a bus event;
 /// - `once_per_run` on anything but a mouse axis.
 ///
@@ -746,8 +736,7 @@ fn unbind(
 }
 
 /// Remove the trigger on `on`'s `edge`; for a number, on both sides of 0. `edge` takes a `MEDIUS_EDGE_*`
-/// constant; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`, and one `medius_clip_bind` refuses for that
-/// source is `MEDIUS_STATUS_ERR_CLIP_TRIGGER`.
+/// constant; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_unbind(
     clip: *mut MediusClip,

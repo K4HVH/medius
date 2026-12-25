@@ -88,7 +88,7 @@ fn a_restart_re_sends_every_kind_of_held_state() {
     assert_eq!(device.query_transforms().unwrap().entries.len(), 1);
     assert_eq!(
         sent(&mock, FrameType::ClipSet),
-        vec![vec![CLIP_SET_LOOP, 1], vec![CLIP_SET_RETAIN, 1]]
+        vec![vec![CLIP_SET_LOOP, 1, 0], vec![CLIP_SET_RETAIN, 1, 0]]
     );
     let binds = sent(&mock, FrameType::ClipTrigger);
     assert!(binds.contains(&crate::device::clip::bind_payload(&trigger)));
@@ -232,7 +232,7 @@ fn a_device_chip_reboot_is_recovered_like_any_restart() {
     );
 }
 
-// A clone with no HID interface (a vendor-class pad) reads `n_hid` 0, like no clone. Its identity
+// A clone with no HID interface (a vendor-class controller) reads `n_hid` 0, like no clone. Its identity
 // says it is up, so held state is re-sent to it.
 #[test]
 fn a_clone_with_no_hid_interface_is_up() {
@@ -307,7 +307,7 @@ fn a_reconnect_that_finds_the_chip_rebooted_runs_the_recovery() {
     assert!(clip.lost());
     assert_eq!(
         sent(&rebooted, FrameType::ClipSet),
-        vec![vec![CLIP_SET_LOOP, 1]]
+        vec![vec![CLIP_SET_LOOP, 1, 0]]
     );
     assert!(
         device
@@ -679,7 +679,7 @@ fn a_lock_set_with_no_clone_goes_on_the_next_one() {
     }
 }
 
-// The box counts a release when a pad connects after it discarded a move or press for want of one.
+// The box counts a release when a controller connects after it discarded a move or press for want of one.
 #[test]
 fn a_release_gets_pad_moves_and_presses_back() {
     use crate::{PadButton, PadStick};

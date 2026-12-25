@@ -21,8 +21,9 @@ mod linux {
     use medius::{
         Action, Axis, BearingMode, Blanket, BusEventKind, Button, CatchClass, CatchFilter, Class,
         ClipAction, ClipBuilder, ClipFrame, ClipPacketTrigger, ClipState, ClipTrigger, Device,
-        Direction, Edge, EmitPace, Input, Key, KeyLight, LedMode, LedTarget, MediaKey, PadAxis,
-        PadMotor, PadStick, Patch, PatchSection, RebootTarget, RenderMode, RewriteAction,
+        Direction, Edge, EmitPace, Input, Key, KeyLight, LedMode, LedTarget, LockTarget, MediaKey,
+        PadAxis, PadHaptic, PadLight, PadMotion, PadMotor, PadOutput, PadStick, PadTouch,
+        PadTouchAxis, PadTrigger, Patch, PatchSection, RebootTarget, RenderMode, RewriteAction,
         RewriteClass, RewriteRule, Setup, Timeline, TrafficClass, TransferStage, TransferStatus,
         Transform, TransformOp,
     };
@@ -1008,15 +1009,14 @@ mod linux {
         }
 
         {
-            // LOCK: a media usage has no edges; whatever edge is asked, the box suppresses it whole and
-            // reports Both.
+            // LOCK: a media usage locks one edge, as a key does.
             let dev = device.as_ref().unwrap();
             let _ = dev.reset();
             let _ = dev.lock(MediaKey::MUTE, Direction::RELEASE);
             let l = dev.query_locks();
             let m_ok = matches!(&l, Ok(l)
-                if l.entries().iter().any(|e| e.direction == Direction::Both)
-                    && l.is_locked(MediaKey::MUTE, Direction::Both));
+                if l.is_locked(MediaKey::MUTE, Direction::RELEASE)
+                    && !l.is_locked(MediaKey::MUTE, Direction::PRESS));
             // and a relative direction is refused by the crate rather than dropped by the box
             let refused = matches!(
                 dev.lock(MediaKey::MUTE, Direction::Against),
@@ -1026,9 +1026,9 @@ mod linux {
                 Err(medius::Error::RelativeDirection { .. })
             );
             check(
-                "lock: media has no edges, relative direction refused",
+                "lock: a media edge, relative direction refused",
                 m_ok && refused,
-                format!("media reported Both ok={m_ok} relative refused={refused}"),
+                format!("media release edge ok={m_ok} relative refused={refused}"),
             );
             let _ = dev.reset();
         }
@@ -1549,7 +1549,7 @@ mod linux {
         }
 
         {
-            // A pad move or an output counts as injection only on a control the clone has, so a clone
+            // A controller move or an output counts as injection only on a control the clone has, so a clone
             // without it is a check too: the box skips the frame.
             let dev = device.as_ref().unwrap();
             let caps = dev.caps();
@@ -1572,7 +1572,7 @@ mod linux {
             let moved = active_after(dev.move_stick(PadStick::Right, 4200, 0));
             let handed_back = active_after(dev.move_stick(PadStick::Right, 0, 0));
             check(
-                "game pad move",
+                "controller move",
                 caps.is_ok() && moved == Some(has_stick) && handed_back == Some(false),
                 format!(
                     "caps={:?} attached={pad_attached} expected={has_stick} moved={moved:?} \
@@ -1604,6 +1604,82 @@ mod linux {
                 refused && quiet,
                 format!("refused={refused}, nothing in force={quiet}"),
             );
+
+            // The box holds a lock only on a control the clone has.
+            let pad = caps.as_ref().map(|c| c.pad).unwrap_or_default();
+            let has_out = |o: PadOutput| pad_attached && pad.has_output(o);
+            let weighed: [(LockTarget, bool); 9] = [
+                (
+                    PadAxis::LeftTrigger.into(),
+                    pad_attached && pad.has_axis(PadAxis::LeftTrigger),
+                ),
+                (
+                    PadMotion::GyroX.into(),
+                    pad_attached && pad.has_motion(PadMotion::GyroX),
+                ),
+                (
+                    PadTouchAxis::FirstX.into(),
+                    pad_attached && pad.has_touch(PadTouch::First),
+                ),
+                (PadMotor::Low.into(), has_motor),
+                (PadHaptic::Left.into(), has_out(PadHaptic::Left.into())),
+                (
+                    LockTarget::PadEffect(PadTrigger::Left),
+                    has_out(PadOutput::EffectLeft),
+                ),
+                (PadLight::Colour.into(), has_out(PadOutput::LightColour)),
+                (PadLight::Player.into(), has_out(PadOutput::LightPlayer)),
+                (PadLight::Guide.into(), has_out(PadOutput::LightGuide)),
+            ];
+            let set = weighed
+                .iter()
+                .all(|&(t, _)| dev.scale(t, Direction::Both, -40).is_ok())
+                && dev.lock(KeyLight::CapsLock, Direction::Both).is_ok();
+            let held = dev.query_locks();
+            let wrong: Vec<LockTarget> = weighed
+                .iter()
+                .filter(|&&(t, has)| {
+                    let want = if has { -40 } else { medius::LOCK_SCALE_PASS };
+                    !held.as_ref().is_ok_and(|l| {
+                        l.scale_of(t, Direction::Positive) == want
+                            && l.scale_of(t, Direction::Negative) == want
+                    })
+                })
+                .map(|&(t, _)| t)
+                .collect();
+            let light_held = held
+                .as_ref()
+                .is_ok_and(|l| l.is_locked(KeyLight::CapsLock, Direction::Both) == has_light);
+            let _ = dev.reset();
+            let released = dev.query_locks().is_ok_and(|l| l.entries().is_empty());
+            check(
+                "lock: controller values, outputs and a keyboard light",
+                set && wrong.is_empty() && light_held && released,
+                format!(
+                    "set={set}, read back wrong={wrong:?}, light={light_held}, released={released}"
+                ),
+            );
+
+            // One side of a value is a separate entry in the box's table.
+            let gyro = CatchFilter::watch_pad_motion(PadMotion::GyroZ);
+            let sides = [
+                gyro.with_direction(Direction::Positive),
+                CatchFilter::watch_pad_axis(PadAxis::LeftX).with_direction(Direction::Negative),
+            ];
+            let stream = dev.catch_events(sides);
+            let listed = dev.query_catch().is_ok_and(|c| {
+                c.entries.len() == 2
+                    && sides
+                        .iter()
+                        .all(|&f| c.entries.iter().any(|e| e.filter == f))
+            });
+            check(
+                "catch: one side of a controller's value",
+                stream.is_ok() && listed,
+                format!("subscribed={}, listed={listed}", stream.is_ok()),
+            );
+            drop(stream);
+            let _ = dev.reset();
         }
 
         {
@@ -1743,7 +1819,11 @@ mod linux {
                 |want: &[ClipTrigger]| dev.query_clip_triggers().is_ok_and(|got| got == want);
             let loop_set = clip.set_loop(true).is_ok();
             let ride_set = clip.set_ride(true).is_ok();
-            let cfg_ok = clip.query_config().is_ok_and(|c| c.loop_ && c.ride);
+            let every = clip.set_autolock(Blanket::ALL).is_ok();
+            let cfg_ok = every
+                && clip
+                    .query_config()
+                    .is_ok_and(|c| c.loop_ && c.ride && c.autolock == Blanket::ALL);
             let read_back = holds(&triggers);
             let unbound = clip.unbind(Key::A, Edge::Press).is_ok()
                 && clip.unbind_past(Axis::Wheel, Edge::Press, -1).is_ok();
@@ -1752,6 +1832,7 @@ mod linux {
             let no_triggers = holds(&[]);
             let _ = clip.set_loop(false);
             let _ = clip.set_ride(false);
+            let _ = clip.set_autolock(&[]);
             check(
                 "clip trigger set + config readback",
                 bound
@@ -2441,24 +2522,32 @@ mod linux {
             let over_ok = set(&over) && holds(&[over[0], over[1], wheel_down]);
             let side_ok = dev.untransform(&wheel_down).is_ok() && holds(&over);
             let _ = dev.clear_transforms();
+            // A swap between a mouse axis and a button carries a level one way and an amount the other.
+            let mixed = Transform::swap(Axis::Wheel, Button::SIDE1)
+                .past(4)
+                .amount(2);
+            let mixed_ok = set(&[mixed]) && holds(&[mixed]);
+            let _ = dev.clear_transforms();
             check(
                 "transforms: levels, amounts, overwrite and one side removed",
-                three_ok && over_ok && side_ok,
-                format!("set={three_ok}, overwrite={over_ok}, one side removed={side_ok}"),
+                three_ok && over_ok && side_ok && mixed_ok,
+                format!(
+                    "set={three_ok}, overwrite={over_ok}, one side removed={side_ok}, wheel with \
+                     a button={mixed_ok}"
+                ),
             );
 
             // The crate's pre-wire refusals; each must leave the table unchanged.
-            let r_pair = dev
-                .transform(&Transform::new(TransformOp::Swap, Axis::X, Button::SIDE1))
-                .is_err();
+            let r_haptic = dev.transform_swap(Axis::X, PadHaptic::Left).is_err()
+                && dev.transform_copy(Axis::X, PadHaptic::Left).is_err();
             let r_self = dev.transform(&Transform::remap(Axis::X, Axis::X)).is_err();
             let r_level = dev.transform_remap(Axis::Wheel, Button::SIDE1).is_err();
             let r_clean = matches!(dev.query_transforms(), Ok(t) if t.entries.is_empty());
             check(
                 "transforms: refusals before the wire",
-                r_pair && r_self && r_level && r_clean,
+                r_haptic && r_self && r_level && r_clean,
                 format!(
-                    "pair={r_pair}, onto itself={r_self}, no level={r_level}, table untouched={r_clean}"
+                    "to a haptic={r_haptic}, onto itself={r_self}, no level={r_level}, table untouched={r_clean}"
                 ),
             );
 

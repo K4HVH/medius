@@ -112,11 +112,11 @@ impl TriggerEffect {
 /// What an [`output`](crate::Device::output) sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputTarget {
-    /// A game pad's motor.
+    /// A controller's motor.
     PadMotor(PadMotor),
-    /// The effect on a game pad's trigger.
+    /// The effect on a controller's trigger.
     PadTrigger(PadTrigger),
-    /// A game pad's light.
+    /// A controller's light.
     PadLight(PadLight),
     /// A keyboard's light.
     KeyLight(KeyLight),
@@ -129,7 +129,7 @@ pub enum OutputValue {
     Level(i32),
     /// A keyboard's light, lit or dark.
     On(bool),
-    /// A pad light's colour.
+    /// A controller light's colour.
     Colour(Rgb),
     /// A trigger's effect.
     Effect(TriggerEffect),
@@ -233,7 +233,7 @@ pub(crate) fn check_key_light(id: u16) -> Result<()> {
 /// What a [`release`](crate::Device::release) ends: a press, or an [`output`](crate::Device::output).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReleaseTarget {
-    /// A button, key, media usage, pad button or pad finger.
+    /// A button, key, media usage, controller button or finger.
     Usage(Usage),
     /// A motor, trigger effect or light.
     Output(OutputTarget),

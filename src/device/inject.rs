@@ -10,7 +10,7 @@ use crate::types::{
 use super::Device;
 
 impl Device {
-    /// `INJECT`: override a momentary usage of any class (button, key, media, pad button, pad finger).
+    /// `INJECT`: override a momentary usage of any class (button, key, media, controller button, finger).
     pub fn inject(&self, usage: impl Into<Usage>, action: Action) -> Result<()> {
         let u = usage.into();
         validate_inject(u)?;
@@ -25,8 +25,8 @@ impl Device {
         }
     }
 
-    /// Press (force down) a button, key, media usage or pad button, or put a pad finger down where
-    /// [`move_finger`](Self::move_finger) has set it.
+    /// Press (force down) a button, key, media usage or controller button, or put a finger down where
+    /// [`move_finger`](Self::move_finger) set it, or at the touchpad's centre.
     pub fn press(&self, usage: impl Into<Usage>) -> Result<()> {
         self.inject(usage, Action::Press)
     }
@@ -49,15 +49,15 @@ impl Device {
         self.inject(usage, Action::ForceRelease)
     }
 
-    /// `OUTPUT`: set a motor, trigger effect or light, whatever the game or the PC writes to it, until
-    /// [`release`](Self::release); reverts on control-PC silence.
+    /// `OUTPUT`: set a motor, trigger effect or light until [`release`](Self::release); reverts on
+    /// control-PC silence.
     ///
     /// | Target | Value |
     /// |---|---|
     /// | [`PadMotor`](crate::PadMotor) | a level, 0 to 65535 |
     /// | [`PadTrigger`](crate::PadTrigger) | a [`TriggerEffect`](crate::TriggerEffect) |
     /// | [`PadLight::Colour`](crate::PadLight::Colour) | an [`Rgb`](crate::Rgb) |
-    /// | [`PadLight::Player`](crate::PadLight::Player) | a mask, 0 to 255, one bit a light. A pad that lights one at a time shows the lowest set |
+    /// | [`PadLight::Player`](crate::PadLight::Player) | a mask, 0 to 255, one bit a light. A controller that lights one at a time shows the lowest set |
     /// | [`PadLight::Mute`](crate::PadLight::Mute) | 0 off, 1 on, 2 pulsing |
     /// | [`PadLight::Guide`](crate::PadLight::Guide) | a brightness, 0 to 255 |
     /// | [`KeyLight`](crate::KeyLight) | `true` or `false` |
