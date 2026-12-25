@@ -402,11 +402,11 @@ TRANSFER_OUT_MAX = 501
 class Edge(IntEnum):
     """Which edge of a `ClipTrigger`'s source fires it."""
 
-    #: Either edge of a usage; nothing else takes it.
+    #: Both edges of a usage, a light or a number. A mouse axis and a bus event have one edge.
     BOTH = 0
     #: A usage pressed or a light lit, or a number that goes past its level.
     PRESS = 1
-    #: A usage released or a light dark, or a number that comes back. A mouse axis doesn't take it.
+    #: A usage released or a light dark, or a number that comes back.
     RELEASE = 2
 
 

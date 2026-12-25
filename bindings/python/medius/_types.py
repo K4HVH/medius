@@ -1720,7 +1720,7 @@ class CatchFilter:
 
     @classmethod
     def watch_pad_motion(cls, axis: PadMotion) -> "CatchFilter":
-        """One gyro or accelerometer axis of a controller, as it changes."""
+        """One gyro or accelerometer axis of a controller, on every native report that carries motion."""
         return cls(
             _native.lib.medius_catch_filter_watch_pad_motion(int(_enum(axis, PadMotion, "axis")))
         )

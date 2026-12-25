@@ -342,7 +342,7 @@ impl CatchFilter {
         CatchFilter::blanket(CatchClass::PadAxis)
     }
 
-    /// One gyro or accelerometer axis of a controller, as it changes.
+    /// One gyro or accelerometer axis of a controller, on every native report that carries motion.
     pub fn watch_pad_motion(axis: PadMotion) -> CatchFilter {
         CatchFilter::exact(CatchClass::PadMotion, axis.as_u16())
     }
