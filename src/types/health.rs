@@ -35,7 +35,8 @@ pub struct Health {
     pub patch_on: bool,
     /// The transform table is non-empty.
     pub transform_on: bool,
-    /// A game pad is attached, cloned and injectable. On a dongle, a pad is connected to it.
+    /// A game pad is attached, cloned and injectable. A wireless dongle counts only while a pad is
+    /// connected to it.
     pub pad_attached: bool,
 }
 

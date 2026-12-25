@@ -264,7 +264,7 @@ class PadLight(IntEnum):
 
 
 class KeyLight(IntEnum):
-    """A light on a keyboard, by its HID LED usage. Any other usage up to 63 is its number:
+    """A light on a keyboard, by its HID LED usage. Any other light is its usage number, 6 to 63:
     `KeyLight(6)`."""
 
     NUM_LOCK = 1
@@ -344,7 +344,7 @@ class PadEffectKind(IntEnum):
     WEAPON = 2
     #: Vibration from `start` to `end`, at `hz`.
     VIBRATION = 3
-    #: Any other the game set; read `PadEffect.raw`. `Device.output` refuses it.
+    #: Any other effect the game set; read `PadEffect.raw`. `Device.output` refuses it.
     OTHER = 255
 
 
@@ -484,9 +484,9 @@ class Direction(IntEnum):
     momentary usages and traffic. The class picks the reading.
 
     `WITH` and `AGAINST` name a sign relative to the bearing (the direction the box is injecting):
-    their sign follows the injection, not the axis. Axes only, and inert until a bearing is live
-    (`Device.set_bearing`). On a game pad they take stick axes, triggers and motion axes, whose
-    bearing is the sign of the value a move set.
+    their sign follows the injection, not the axis. They take mouse axes, stick axes, triggers and
+    motion axes, and are inert until a bearing is live (`Device.set_bearing`). A pad control's bearing
+    is the sign of the value a move set.
     """
 
     BOTH = 0

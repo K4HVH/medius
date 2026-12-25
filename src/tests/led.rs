@@ -10,7 +10,7 @@ fn led_payload_bytes() {
 
 #[test]
 fn led_enums_pin_wire_values_and_roundtrip() {
-    // Wire values pinned to ctrl_proto.h CTRL_LED_TGT_* / CTRL_LED_MODE_*.
+    // Wire values pinned to the protocol's LED targets and modes.
     assert_eq!(
         (
             LedTarget::Device.as_u8(),

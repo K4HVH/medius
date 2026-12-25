@@ -204,7 +204,7 @@ fn pad_move(f: ClipFrame, motion: Motion) -> ClipFrame {
     }
 }
 
-/// Move a stick from this frame on, as `medius_device_move_stick` does. When the clip ends or stops, each
+/// Move a stick from this frame on, as `medius_device_move_stick_now` does. When the clip ends or stops, each
 /// control it moved goes back to what the `medius_device_move_*` calls last set. `medius_clip_append`
 /// refuses a frame with more than `MEDIUS_CLIP_MOVES_MAX` pad moves
 /// (`MEDIUS_STATUS_ERR_CLIP_FRAME_COUNT`).
@@ -218,7 +218,7 @@ pub unsafe extern "C" fn medius_clip_frame_move_stick(
     frame_motion(f, medius_motion_stick(stick, x, y))
 }
 
-/// Move a trigger, as `medius_device_move_trigger` does (see `medius_clip_frame_move_stick`).
+/// Move a trigger, as `medius_device_move_trigger_now` does (see `medius_clip_frame_move_stick`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_frame_move_trigger(
     f: *mut MediusClipFrame,
@@ -228,7 +228,7 @@ pub unsafe extern "C" fn medius_clip_frame_move_trigger(
     frame_motion(f, medius_motion_trigger(trigger, value))
 }
 
-/// Move the gyro, as `medius_device_move_gyro` does (see `medius_clip_frame_move_stick`).
+/// Move the gyro, as `medius_device_move_gyro_now` does (see `medius_clip_frame_move_stick`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_frame_move_gyro(
     f: *mut MediusClipFrame,
@@ -239,7 +239,7 @@ pub unsafe extern "C" fn medius_clip_frame_move_gyro(
     frame_motion(f, medius_motion_gyro(x, y, z))
 }
 
-/// Move the accelerometer, as `medius_device_move_accel` does (see `medius_clip_frame_move_stick`).
+/// Move the accelerometer, as `medius_device_move_accel_now` does (see `medius_clip_frame_move_stick`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_frame_move_accel(
     f: *mut MediusClipFrame,
@@ -250,7 +250,7 @@ pub unsafe extern "C" fn medius_clip_frame_move_accel(
     frame_motion(f, medius_motion_accel(x, y, z))
 }
 
-/// Move an injected finger, as `medius_device_move_finger` does (see `medius_clip_frame_move_stick`).
+/// Move an injected finger, as `medius_device_move_finger_now` does (see `medius_clip_frame_move_stick`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_frame_move_finger(
     f: *mut MediusClipFrame,
@@ -757,8 +757,9 @@ pub unsafe extern "C" fn medius_clip_unbind(
     unbind(clip, on, edge, |c, on, edge| c.unbind(on, edge))
 }
 
-/// Remove the trigger on a number's `edge` on `level`'s side of 0 alone; otherwise as `medius_clip_unbind`. A
-/// `level` of 0 for a number, or any other for a usage or bus event, is `MEDIUS_STATUS_ERR_CLIP_TRIGGER`.
+/// Remove the trigger on a number's `edge` on `level`'s side of 0, and leave the one on the other side.
+/// Otherwise as `medius_clip_unbind`. A `level` of 0 for a number, or any other for a usage or bus event, is
+/// `MEDIUS_STATUS_ERR_CLIP_TRIGGER`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_unbind_past(
     clip: *mut MediusClip,

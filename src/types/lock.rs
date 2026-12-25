@@ -15,7 +15,7 @@ use crate::types::{
 pub enum Blanket {
     /// The X and Y cursor axes.
     Aim,
-    /// The wheel.
+    /// The wheel. A clip auto-locks the wheel and pan together.
     Wheel,
     /// Every mouse button.
     Buttons,
@@ -86,7 +86,7 @@ pub(crate) fn blanket_from_scope(scope: u8) -> Vec<Blanket> {
 pub enum LockTarget {
     /// A relative axis (X/Y/wheel/pan), locked by sign.
     Axis(Axis),
-    /// A momentary usage, locked by press/release edge. A keyboard light is for transforms alone.
+    /// A momentary usage, locked by press/release edge. Only a transform takes a keyboard light.
     Usage(Usage),
     /// A game pad's stick axis or trigger.
     PadAxis(PadAxis),
@@ -94,11 +94,11 @@ pub enum LockTarget {
     PadMotion(PadMotion),
     /// A game pad's motor: the level the game set.
     PadMotor(PadMotor),
-    /// A game pad's haptic actuator: each audio sample the game sent it. Locks alone.
+    /// A game pad's haptic actuator: each audio sample the game sent it. Only a lock takes it.
     PadHaptic(PadHaptic),
-    /// One axis of a finger's position. Transforms alone.
+    /// One axis of a finger's position. Only a transform takes it.
     PadTouchAxis(PadTouchAxis),
-    /// A game pad's light. Transforms alone, which take [`PadLight::Mute`] and [`PadLight::Guide`].
+    /// A game pad's light. Only a transform takes one, and only [`PadLight::Mute`] or [`PadLight::Guide`].
     PadLight(PadLight),
 }
 

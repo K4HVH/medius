@@ -1105,10 +1105,16 @@ fn with_transform(
 /// adds up. An entry is keyed by its source, dest and level's sign, and a second with that key overwrites its
 /// op, level and amount.
 ///
-/// A usage no device has gives `MEDIUS_STATUS_ERR_INVALID_ARG`; one control as both ends, a swap of two
-/// kinds, or a control a transform can't take, `..._TRANSFORM_OP_FIELDS`; a level or amount the pair needs and lacks, or has and doesn't
-/// use, `..._TRANSFORM_VALUE`; an entry beyond `MEDIUS_MAX_TRANSFORM_ENTRIES`, `..._TRANSFORM_TABLE_FULL`. The
-/// box ignores a control the clone lacks with no reply: `medius_device_query_transforms` confirms what it
+/// Refused before anything is sent:
+///
+/// - a usage no device has: `MEDIUS_STATUS_ERR_INVALID_ARG`;
+/// - one control as both ends, a swap of two different kinds of control, or a control a transform can't
+///   take: `MEDIUS_STATUS_ERR_TRANSFORM_OP_FIELDS`;
+/// - a `level` or `amount` of 0 where the pair needs one, or one set where the pair takes none:
+///   `MEDIUS_STATUS_ERR_TRANSFORM_VALUE`;
+/// - an entry beyond `MEDIUS_MAX_TRANSFORM_ENTRIES`: `MEDIUS_STATUS_ERR_TRANSFORM_TABLE_FULL`.
+///
+/// The box ignores a control the clone lacks with no reply: `medius_device_query_transforms` confirms what it
 /// holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_transform(
@@ -1118,8 +1124,9 @@ pub unsafe extern "C" fn medius_device_transform(
     with_transform(dev, transform, |d, t| d.transform(&t))
 }
 
-/// `TRANSFORM` remove (§3.15): drop every transform with `transform`'s source and dest, or with a level, the
-/// one on that side of 0, whatever its op and amount; a no-op on the box if no such entry is held.
+/// `TRANSFORM` remove (§3.15): drop every transform with `transform`'s source and dest, whatever its op and
+/// amount. With a `level` other than 0, drop only the one on that side of 0. A no-op on the box if it holds
+/// none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_untransform(
     dev: *mut MediusDevice,
@@ -1465,8 +1472,8 @@ pub unsafe extern "C" fn medius_device_query_locks(
 }
 
 /// `QUERY(CLIP_TRIGGERS)`: the clip triggers the box holds, in the order they were bound, each in the shape
-/// `medius_clip_bind` takes. The box runs those one report fires in that order. A wildcard-class trigger
-/// another program bound is left out.
+/// `medius_clip_bind` takes. If one number or bus event fires several, the box runs them in that order. A
+/// wildcard-class trigger another program bound is left out.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_query_clip_triggers(
     dev: *mut MediusDevice,

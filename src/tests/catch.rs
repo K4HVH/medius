@@ -1,5 +1,5 @@
 //! `CATCH` (§3.9): address space, the motion, usage and traffic event frames, `RESP(CATCH)`, the
-//! HEALTH bit and the EventStream lifecycle, with bytes pinned to ctrl_proto.h.
+//! HEALTH bit and the EventStream lifecycle, with bytes pinned to the wire format.
 use std::time::Duration;
 
 #[cfg(feature = "mock")]
@@ -703,8 +703,7 @@ mod with_mock {
 
     #[test]
     fn a_capture_on_an_input_class_is_refused_not_ignored() {
-        // The firmware's input taps ignore the capture (NULL where the traffic tap passes
-        // &snaplen), so accepting one would be a setting with no effect.
+        // The box ignores a capture length on an input class, so accepting one would be a setting with no effect.
         let dev = Device::with_mock(MockBox::new());
         let err = dev
             .catch_events([CatchFilter::watch_class(Class::Key).with_capture(Capture::First(8))])

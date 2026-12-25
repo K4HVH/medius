@@ -19,7 +19,8 @@ pub enum ClockDomain {
     /// completes. Carried by everything the real device produced.
     HostChip,
     /// PC-facing chip, stamped at the tap. Carried by everything the PC produced and the clone
-    /// emitted, which the host chip never receives, and by a starting state.
+    /// emitted, which the host chip never receives, by a starting state, and by the event that empties a
+    /// class on a bus reset or a configuration switch.
     DeviceChip,
 }
 

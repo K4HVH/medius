@@ -441,8 +441,8 @@ class Stats:
     link_rx_drops: int
     host_rx_drops: int
     relay_drops: int
-    #: Times the box released host-set session state, or a pad connected after it discarded a press,
-    #: move or output for want of one; wraps, so compare for inequality.
+    #: Times the box released host-set session state. A pad connecting after the box discarded a press,
+    #: move or output for want of one counts too. Wraps, so compare for inequality.
     session: int = 0
     #: Restarts of the host chip since the device chip booted.
     host_restarts: int = 0
@@ -544,7 +544,7 @@ class CatchEntry:
 @dataclass
 class CatchState:
     """Decoded RESP(CATCH): the live subscription table, its drop counts, and the inter-chip clock
-    estimate. A filter on a usage has its whole class in the table."""
+    estimate. A filter on one usage is in the table as its whole class."""
 
     table_full: bool = False
     dropped: int = 0
@@ -788,7 +788,8 @@ class Transforms:
     """Decoded RESP(TRANSFORMS) (§4.18): the transform table as the entries that rebuild it.
 
     Each reads the native value, and what several give one control adds up, so their order doesn't
-    matter. ``table_full``: the table is full, so a further entry was, or would be, refused.
+    matter. ``table_full``: the box refused an entry because its table was full; removing any entry
+    clears it.
     """
 
     table_full: bool = False
@@ -1017,7 +1018,7 @@ class TriggerEffect:
     #: Last zone of the effect.
     end: int = 0
     strength: int = 0
-    #: 1 to 255, for a vibration alone.
+    #: 1 to 255, for a vibration only.
     hz: int = 0
 
     @classmethod
@@ -1093,7 +1094,8 @@ def _output_value(value) -> "_native.MediusOutputValue":
 
 @dataclass
 class PadOutputEvent:
-    """An output the game set on a game pad, ahead of a lock or a `Device.output` on it."""
+    """An output as the game set it on a game pad, before a lock, a transform or `Device.output` changes
+    it."""
 
     output: PadOutput
     #: A motor's level (0 to 65535), a haptic actuator's loudest sample since the event before (0 to
@@ -1454,7 +1456,7 @@ class LockTarget:
 
     @classmethod
     def key_light(cls, light) -> "LockTarget":
-        """A keyboard's light. Transforms alone."""
+        """A keyboard's light. For transforms only."""
         return cls.usage(Usage.key_light(light))
 
     @classmethod
@@ -1474,19 +1476,19 @@ class LockTarget:
 
     @classmethod
     def pad_haptic(cls, haptic) -> "LockTarget":
-        """A game pad's haptic actuator: each audio sample the game sent it. Locks alone."""
+        """A game pad's haptic actuator: each audio sample the game sent it. For locks only."""
         return cls(_native.lib.medius_lock_target_pad_haptic(_enum(haptic, PadHaptic, "haptic")))
 
     @classmethod
     def pad_touch_axis(cls, axis) -> "LockTarget":
-        """One axis of a finger's position. Transforms alone."""
+        """One axis of a finger's position. For transforms only."""
         return cls(
             _native.lib.medius_lock_target_pad_touch_axis(_enum(axis, PadTouchAxis, "axis"))
         )
 
     @classmethod
     def pad_light(cls, light) -> "LockTarget":
-        """A game pad's light. Transforms alone, which take `PadLight.MUTE` and `PadLight.GUIDE`."""
+        """A game pad's light. For transforms only, which take `PadLight.MUTE` and `PadLight.GUIDE`."""
         return cls(_native.lib.medius_lock_target_pad_light(_enum(light, PadLight, "light")))
 
     @property
@@ -1566,8 +1568,8 @@ class ClipSource:
     @classmethod
     def pad_output(cls, output: Union[PadOutput, PadMotor, PadHaptic, PadLight]) -> "ClipSource":
         """What the game sends a pad: a motor's level, an actuator's loudest sample, an effect's
-        strength, a colour's brightest part, the player lights' mask, the mute light's mode or the
-        guide light's brightness."""
+        strength, the brightest of a colour's red, green and blue, the player lights' mask, the mute
+        light's mode or the guide light's brightness."""
         return cls(_native.lib.medius_clip_source_pad_output(_pad_output(output)))
 
     @classmethod
@@ -2435,16 +2437,18 @@ class ClipTrigger:
     """
 
     on: "ClipSource"
-    #: A bus event fires on either edge.
+    #: A bus event takes `Edge.PRESS` or `Edge.RELEASE`, which do the same.
     edge: Edge
     action: ClipAction
-    #: Hide the control from the game PC until it's back. A bus event doesn't take it.
+    #: Hide the control until it's released or comes back from the level. A pad output or a keyboard's
+    #: light is hidden from the real device, anything else from the game PC. It does nothing with
+    #: `Edge.RELEASE`, and a bus event doesn't take it.
     consume: bool = False
-    #: How far a number goes, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a
-    #: usage or a bus event.
+    #: The level a number goes past, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0
+    #: for a usage or a bus event.
     level: int = 0
     #: Fire on the first of several native reports in a row that reach the level, instead of on each.
-    #: For a mouse axis alone.
+    #: For a mouse axis only.
     once_per_run: bool = False
 
     def __post_init__(self) -> None:

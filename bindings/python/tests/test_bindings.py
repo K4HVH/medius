@@ -429,7 +429,7 @@ def test_scale_and_bearing_reach_the_device():
         d.set_bearing(None, BearingMode.PER_AXIS)
         locks = _clip_frames(d, mock, FrameType.LOCK)
         options = _clip_frames(d, mock, FrameType.OPTION)
-    # The payload bytes, from ctrl_proto.h: LOCK is [class][id u16 LE][direction][scale i16 LE] and
+    # The payload bytes: LOCK is [class][id u16 LE][direction][scale i16 LE] and
     # OPTION(BEARING) is [4][window u16 LE][mode]. A status of OK proves only that the call returned.
     assert locks == [
         bytes([3, 0, 0, 4, 40, 0]),    # AXIS X, AGAINST, 40%

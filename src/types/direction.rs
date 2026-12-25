@@ -32,7 +32,7 @@ pub enum Direction {
     /// Release edge, negative sign or OUT flow.
     Negative = LOCK_DIR_NEG,
     /// Axis sign along the bearing (the injected direction), not a fixed axis sign. Inert while no
-    /// bearing is live. Axes only, and on a game pad stick axes, triggers and motion axes, whose
+    /// bearing is live. For mouse axes, and for a pad's stick axes, triggers and motion axes, where the
     /// bearing is the sign of the value a move set.
     With = LOCK_DIR_WITH,
     /// Axis sign opposing the bearing (the injected direction), not a fixed axis sign. Inert while no
@@ -72,7 +72,7 @@ impl Direction {
     /// Only a lock on an axis or a trigger reads one. These refuse one with
     /// [`Error::RelativeDirection`](crate::Error::RelativeDirection): a catch subscription (addressed
     /// before any injection), a lock on a momentary usage, motor or haptic actuator (no bearing), and a clip
-    /// packet trigger. A clip input trigger's edge is the three-variant [`Edge`](crate::Edge).
+    /// packet trigger. A [`ClipTrigger`](crate::ClipTrigger) takes an [`Edge`](crate::Edge).
     pub fn is_relative(self) -> bool {
         matches!(self, Direction::With | Direction::Against)
     }

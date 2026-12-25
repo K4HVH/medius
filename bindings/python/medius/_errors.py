@@ -85,7 +85,7 @@ class CaptureNotApplicableError(MediusError):
 
 class NotAnInputFilterError(MediusError):
     """A traffic class, a keyboard's lights or what the game sends a pad, passed to `input_events`,
-    which decodes input alone."""
+    which decodes only input."""
 
 
 class WildcardNotInputError(MediusError):
@@ -148,12 +148,13 @@ class RewritePoolFullError(MediusError):
 
 
 class TransformOpFieldsError(MediusError):
-    """A transform with one control as both ends, a swap of two kinds, or a control a transform can't
-    take."""
+    """A transform with one control as both ends, a swap of two different kinds of control, or a control
+    a transform can't take."""
 
 
 class TransformValueError(MediusError):
-    """A transform whose `level` or `amount` the pair needs and lacks, or has and doesn't use."""
+    """A transform with no `level` or `amount` where its pair needs one. A transform given one its pair
+    doesn't take raises this too."""
 
 
 class TransformTableFullError(MediusError):

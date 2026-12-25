@@ -47,7 +47,7 @@ pub enum Resp {
     Rewrite(RewriteTable),
     /// `RESP(PATCHES)`: the descriptor-patch set summary (§4.17).
     Patches(PatchSet),
-    /// `RESP(TRANSFORMS)`: the field-transform table summary (§4.18).
+    /// `RESP(TRANSFORMS)`: the transform table (§4.18).
     Transforms(Transforms),
 }
 

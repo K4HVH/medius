@@ -187,7 +187,7 @@ fn validate_transform(t: &Transform) -> Result<()> {
         });
     }
     if t.takes_level() && t.level == 0 {
-        return refuse("from a number to a switch needs a level, whose sign is the side it's on");
+        return refuse("from a number to a switch needs a level other than 0");
     }
     validate_level(t)?;
     if t.takes_amount() && t.amount == 0 {

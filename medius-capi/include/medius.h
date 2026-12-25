@@ -39,10 +39,10 @@
 // Control adapter serial string capacity.
 #define MEDIUS_MAX_SERIAL 128
 
-// Box CATCH subscription table size (firmware `CTRL_CATCH_MAXN`).
+// Box CATCH subscription table size.
 #define MEDIUS_MAX_CATCH_ENTRIES 32
 
-// Most traffic payload bytes per event (firmware `CTRL_TRAFFIC_DATA_MAX`).
+// Most traffic payload bytes per event.
 #define MEDIUS_MAX_TRAFFIC_BYTES 180
 
 // Most rows in a decoded `RESP(REWRITE)` (firmware `REWRITE_TAB_MAX`).
@@ -51,7 +51,7 @@
 // Most rows in a decoded `RESP(PATCHES)` (firmware `PATCH_MAX`).
 #define MEDIUS_MAX_PATCH_ENTRIES 16
 
-// Most entries in a decoded `RESP(TRANSFORMS)` (firmware `CTRL_TRANSFORM_MAXN`).
+// Most entries in a decoded `RESP(TRANSFORMS)`.
 #define MEDIUS_MAX_TRANSFORM_ENTRIES 32
 
 // Most `match`/`mask` bytes one rewrite rule compares (firmware `REWRITE_MATCH_MAX`).
@@ -188,7 +188,7 @@
 // `medius_abi_version()` once at start-up.
 #define MEDIUS_ABI_VERSION 13
 
-// Result of a fallible `medius_*` call: `MEDIUS_OK` is 0, anything else a failure.
+// Result of a fallible `medius_*` call: `MEDIUS_STATUS_OK` is 0, anything else a failure.
 enum MediusStatus
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : int32_t
@@ -213,7 +213,7 @@ enum MediusStatus
     // A non-zero `capture` on an input class, which carries no packet.
     MEDIUS_STATUS_ERR_CAPTURE_NOT_APPLICABLE = 14,
     // A traffic class, a keyboard's lights or what the game sends a pad, passed to
-    // `medius_device_input_events`, which decodes input alone.
+    // `medius_device_input_events`, which decodes only input.
     MEDIUS_STATUS_ERR_NOT_AN_INPUT_FILTER = 15,
     // The everything filter passed to `medius_device_input_events`; it covers traffic too.
     MEDIUS_STATUS_ERR_WILDCARD_NOT_INPUT = 16,
@@ -238,7 +238,8 @@ enum MediusStatus
     MEDIUS_STATUS_ERR_REWRITE_PAYLOAD_TOO_LARGE = 25,
     // A rewrite rule added to a table that already holds `MEDIUS_MAX_REWRITE_ENTRIES`.
     MEDIUS_STATUS_ERR_REWRITE_TABLE_FULL = 26,
-    // A transform with one control as both ends, a swap of two kinds, or a control a transform can't take.
+    // A transform with one control as both ends, a swap of two different kinds of control, or a control a
+    // transform can't take.
     MEDIUS_STATUS_ERR_TRANSFORM_OP_FIELDS = 27,
     // A transform added to a table that already holds `MEDIUS_MAX_TRANSFORM_ENTRIES`.
     MEDIUS_STATUS_ERR_TRANSFORM_TABLE_FULL = 28,
@@ -264,7 +265,8 @@ enum MediusStatus
     MEDIUS_STATUS_ERR_TRANSFER_REPLY_INCOMPLETE = 37,
     // The control port is open in another process (Linux); `medius_last_error_message` names each holder.
     MEDIUS_STATUS_ERR_PORT_BUSY = 38,
-    // A transform whose `level` or `amount` the pair needs and lacks, or has and doesn't use.
+    // A transform with a `level` or `amount` of 0 where its pair needs one. A transform that sets one its
+    // pair doesn't take gives this too.
     MEDIUS_STATUS_ERR_TRANSFORM_VALUE = 39,
     // `MEDIUS_DIRECTION_NEGATIVE` on a trigger, motor or haptic actuator, whose value has no negative
     // side.
@@ -688,8 +690,8 @@ enum MediusClipSourceKind
     // One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value.
     MEDIUS_CLIP_SOURCE_KIND_PAD_TOUCH_AXIS = 4,
     // What the game sends a pad; `id` is a `MEDIUS_PAD_OUTPUT_*` value. Its number is a motor's level, an
-    // actuator's loudest sample, an effect's strength, a colour's brightest part, the player lights'
-    // mask, the mute light's mode or the guide light's brightness.
+    // actuator's loudest sample, an effect's strength, the brightest of a colour's red, green and blue, the
+    // player lights' mask, the mute light's mode or the guide light's brightness.
     MEDIUS_CLIP_SOURCE_KIND_PAD_OUTPUT = 5,
     // A bus event; `id` is a `MEDIUS_BUS_EVENT_KIND_*` value.
     MEDIUS_CLIP_SOURCE_KIND_BUS = 6,
@@ -762,8 +764,8 @@ enum MediusDirection
     MEDIUS_DIRECTION_POSITIVE = 1,
     MEDIUS_DIRECTION_NEGATIVE = 2,
     // Axis sign along the bearing (the injected direction), not a fixed axis sign. Inert while no
-    // bearing is live. Axes only, and on a game pad stick axes, triggers and motion axes, whose bearing
-    // is the sign of the value a move set.
+    // bearing is live. Takes mouse axes, stick axes, triggers and motion axes. A pad control's bearing is
+    // the sign of the value a move set.
     MEDIUS_DIRECTION_WITH = 3,
     // Axis sign opposing the bearing (the injected direction), not a fixed axis sign. Inert while
     // no bearing is live. Takes the same targets as `MEDIUS_DIRECTION_WITH`.
@@ -798,7 +800,7 @@ typedef uint8_t MediusEdge;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
-// A light on a keyboard; values are HID LED usages, the wire ids. Any other LED usage is its number, 6
+// A light on a keyboard; values are HID LED usages, the wire ids. Any other light is its usage number, 6
 // to 63.
 enum MediusKeyLight
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -879,11 +881,11 @@ enum MediusLockTargetKind
     MEDIUS_LOCK_TARGET_KIND_PAD_MOTION = 6,
     // A game pad's motor; `id` is a `MEDIUS_PAD_MOTOR_*` value.
     MEDIUS_LOCK_TARGET_KIND_PAD_MOTOR = 7,
-    // A game pad's haptic actuator; `id` is a `MEDIUS_PAD_HAPTIC_*` value. Locks alone.
+    // A game pad's haptic actuator; `id` is a `MEDIUS_PAD_HAPTIC_*` value. For locks only.
     MEDIUS_LOCK_TARGET_KIND_PAD_HAPTIC = 8,
-    // One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value. Transforms alone.
+    // One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value. For transforms only.
     MEDIUS_LOCK_TARGET_KIND_PAD_TOUCH_AXIS = 9,
-    // A game pad's light; `id` is a `MEDIUS_PAD_LIGHT_*` value. Transforms alone, which take
+    // A game pad's light; `id` is a `MEDIUS_PAD_LIGHT_*` value. For transforms only, which take
     // `MEDIUS_PAD_LIGHT_MUTE` and `_GUIDE`.
     MEDIUS_LOCK_TARGET_KIND_PAD_LIGHT = 10,
 };
@@ -1118,7 +1120,7 @@ enum MediusPadEffectKind
     MEDIUS_PAD_EFFECT_KIND_WEAPON = 2,
     // Vibration from `start` to `end`, at `hz`.
     MEDIUS_PAD_EFFECT_KIND_VIBRATION = 3,
-    // Any other the game set; read `raw`. `medius_device_output` refuses it.
+    // Any other effect the game set; read `raw`. `medius_device_output` refuses it.
     MEDIUS_PAD_EFFECT_KIND_OTHER = 255,
 };
 #ifndef __cplusplus
@@ -1584,7 +1586,7 @@ typedef struct MediusTriggerEffect {
     uint8_t end;
     // 1 to 8.
     uint8_t strength;
-    // 1 to 255, for a vibration alone.
+    // 1 to 255, for a vibration only.
     uint8_t hz;
 } MediusTriggerEffect;
 
@@ -1625,17 +1627,19 @@ typedef struct MediusClipSource {
 // sign.
 typedef struct MediusClipTrigger {
     struct MediusClipSource on;
-    // How far a number goes, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a usage
-    // or a bus event.
+    // The level a number goes past, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a
+    // usage or a bus event.
     int32_t level;
-    // A `MEDIUS_EDGE_*` value. A bus event fires on either edge.
+    // A `MEDIUS_EDGE_*` value. A bus event takes `MEDIUS_EDGE_PRESS` or `_RELEASE`, which do the same.
     uint8_t edge;
     // A `MEDIUS_CLIP_ACTION_*` value.
     uint8_t action;
-    // Hide the control from the game PC until it's back; 0 for a bus event.
+    // Hide the control until it's released or comes back from the level. A pad output or a keyboard's light
+    // is hidden from the real device, anything else from the game PC. It does nothing with
+    // `MEDIUS_EDGE_RELEASE`; 0 for a bus event.
     uint8_t consume;
     // Fire on the first of several native reports in a row that reach the level, instead of on each. For a
-    // mouse axis alone.
+    // mouse axis only.
     uint8_t once_per_run;
 } MediusClipTrigger;
 
@@ -1967,7 +1971,7 @@ typedef struct MediusTransform {
 // `medius_device_transform` takes. Each reads the native value, and what several give one control adds
 // up, so their order doesn't matter.
 typedef struct MediusTransforms {
-    // The table is full: a further entry was, or would be, refused.
+    // The box refused an entry because its table was full; removing any entry clears this.
     uint8_t table_full;
     // Valid entries in `entries`.
     uint16_t n;
@@ -2097,8 +2101,8 @@ typedef struct MediusStats {
     uint32_t host_rx_drops;
     // Relayed traffic and commands that went no further, never native input.
     uint32_t relay_drops;
-    // Times the box released host-set session state, or a pad connected after it discarded a press, move
-    // or output for want of one. 0 at boot; wraps, so compare for inequality.
+    // Times the box released host-set session state. A pad connecting after the box discarded a press, move
+    // or output for want of one counts too. 0 at boot; wraps, so compare for inequality.
     uint16_t session;
     // Restarts of the host chip since the device chip booted.
     uint16_t host_restarts;
@@ -2180,7 +2184,7 @@ typedef struct MediusCatchEntry {
 } MediusCatchEntry;
 
 // Decoded `RESP(CATCH)`: the live subscription table in `entries[0..n]`, its drop counts, and the
-// measured inter-chip clock estimate. A filter on a usage has its whole class in the table.
+// measured inter-chip clock estimate. A filter on one usage is in the table as its whole class.
 typedef struct MediusCatchState {
     // The box refused an entry because its table is full.
     uint8_t table_full;
@@ -2381,8 +2385,8 @@ typedef struct MediusPadEffect {
     uint8_t raw[MEDIUS_PAD_EFFECT_BYTES];
 } MediusPadEffect;
 
-// An output the game set on a game pad, ahead of a lock or a `medius_device_output` on it. A field
-// `output` doesn't use reads 0.
+// An output as the game set it on a game pad, before a lock, a transform or `medius_device_output`
+// changes it. A field `output` doesn't use reads 0.
 typedef struct MediusPadOutputEvent {
     // A `MEDIUS_PAD_OUTPUT_*` value.
     uint8_t output;
@@ -2681,7 +2685,7 @@ MediusStatus medius_clip_frame_raw(struct MediusClipFrame *f,
                                    const uint8_t *bytes,
                                    uintptr_t len);
 
-// Move a stick from this frame on, as `medius_device_move_stick` does. When the clip ends or stops, each
+// Move a stick from this frame on, as `medius_device_move_stick_now` does. When the clip ends or stops, each
 // control it moved goes back to what the `medius_device_move_*` calls last set. `medius_clip_append`
 // refuses a frame with more than `MEDIUS_CLIP_MOVES_MAX` pad moves
 // (`MEDIUS_STATUS_ERR_CLIP_FRAME_COUNT`).
@@ -2690,24 +2694,24 @@ MediusStatus medius_clip_frame_move_stick(struct MediusClipFrame *f,
                                           int32_t x,
                                           int32_t y);
 
-// Move a trigger, as `medius_device_move_trigger` does (see `medius_clip_frame_move_stick`).
+// Move a trigger, as `medius_device_move_trigger_now` does (see `medius_clip_frame_move_stick`).
 MediusStatus medius_clip_frame_move_trigger(struct MediusClipFrame *f,
                                             uint8_t trigger,
                                             int32_t value);
 
-// Move the gyro, as `medius_device_move_gyro` does (see `medius_clip_frame_move_stick`).
+// Move the gyro, as `medius_device_move_gyro_now` does (see `medius_clip_frame_move_stick`).
 MediusStatus medius_clip_frame_move_gyro(struct MediusClipFrame *f,
                                          int32_t x,
                                          int32_t y,
                                          int32_t z);
 
-// Move the accelerometer, as `medius_device_move_accel` does (see `medius_clip_frame_move_stick`).
+// Move the accelerometer, as `medius_device_move_accel_now` does (see `medius_clip_frame_move_stick`).
 MediusStatus medius_clip_frame_move_accel(struct MediusClipFrame *f,
                                           int32_t x,
                                           int32_t y,
                                           int32_t z);
 
-// Move an injected finger, as `medius_device_move_finger` does (see `medius_clip_frame_move_stick`).
+// Move an injected finger, as `medius_device_move_finger_now` does (see `medius_clip_frame_move_stick`).
 MediusStatus medius_clip_frame_move_finger(struct MediusClipFrame *f,
                                            uint8_t finger,
                                            uint16_t x,
@@ -2884,8 +2888,9 @@ MediusStatus medius_clip_unbind(struct MediusClip *clip,
                                 struct MediusClipSource on,
                                 uint8_t edge);
 
-// Remove the trigger on a number's `edge` on `level`'s side of 0 alone; otherwise as `medius_clip_unbind`. A
-// `level` of 0 for a number, or any other for a usage or bus event, is `MEDIUS_STATUS_ERR_CLIP_TRIGGER`.
+// Remove the trigger on a number's `edge` on `level`'s side of 0, and leave the one on the other side.
+// Otherwise as `medius_clip_unbind`. A `level` of 0 for a number, or any other for a usage or bus event, is
+// `MEDIUS_STATUS_ERR_CLIP_TRIGGER`.
 MediusStatus medius_clip_unbind_past(struct MediusClip *clip,
                                      struct MediusClipSource on,
                                      uint8_t edge,
@@ -3320,16 +3325,23 @@ MediusStatus medius_device_query_patch_entry(struct MediusDevice *dev,
 // adds up. An entry is keyed by its source, dest and level's sign, and a second with that key overwrites its
 // op, level and amount.
 //
-// A usage no device has gives `MEDIUS_STATUS_ERR_INVALID_ARG`; one control as both ends, a swap of two
-// kinds, or a control a transform can't take, `..._TRANSFORM_OP_FIELDS`; a level or amount the pair needs and lacks, or has and doesn't
-// use, `..._TRANSFORM_VALUE`; an entry beyond `MEDIUS_MAX_TRANSFORM_ENTRIES`, `..._TRANSFORM_TABLE_FULL`. The
-// box ignores a control the clone lacks with no reply: `medius_device_query_transforms` confirms what it
+// Refused before anything is sent:
+//
+// - a usage no device has: `MEDIUS_STATUS_ERR_INVALID_ARG`;
+// - one control as both ends, a swap of two different kinds of control, or a control a transform can't
+//   take: `MEDIUS_STATUS_ERR_TRANSFORM_OP_FIELDS`;
+// - a `level` or `amount` of 0 where the pair needs one, or one set where the pair takes none:
+//   `MEDIUS_STATUS_ERR_TRANSFORM_VALUE`;
+// - an entry beyond `MEDIUS_MAX_TRANSFORM_ENTRIES`: `MEDIUS_STATUS_ERR_TRANSFORM_TABLE_FULL`.
+//
+// The box ignores a control the clone lacks with no reply: `medius_device_query_transforms` confirms what it
 // holds.
 MediusStatus medius_device_transform(struct MediusDevice *dev,
                                      const struct MediusTransform *transform);
 
-// `TRANSFORM` remove (§3.15): drop every transform with `transform`'s source and dest, or with a level, the
-// one on that side of 0, whatever its op and amount; a no-op on the box if no such entry is held.
+// `TRANSFORM` remove (§3.15): drop every transform with `transform`'s source and dest, whatever its op and
+// amount. With a `level` other than 0, drop only the one on that side of 0. A no-op on the box if it holds
+// none.
 MediusStatus medius_device_untransform(struct MediusDevice *dev,
                                        const struct MediusTransform *transform);
 
@@ -3455,8 +3467,8 @@ MediusStatus medius_device_query_stats(struct MediusDevice *dev, struct MediusSt
 MediusStatus medius_device_query_locks(struct MediusDevice *dev, struct MediusLocks *out);
 
 // `QUERY(CLIP_TRIGGERS)`: the clip triggers the box holds, in the order they were bound, each in the shape
-// `medius_clip_bind` takes. The box runs those one report fires in that order. A wildcard-class trigger
-// another program bound is left out.
+// `medius_clip_bind` takes. If one number or bus event fires several, the box runs them in that order. A
+// wildcard-class trigger another program bound is left out.
 MediusStatus medius_device_query_clip_triggers(struct MediusDevice *dev,
                                                struct MediusClipTriggers *out);
 
@@ -3599,12 +3611,12 @@ struct MediusLockTarget medius_lock_target_pad_motor(uint8_t motor);
 // constant; an unnamed byte is carried through and refused by the call that takes the target.
 struct MediusLockTarget medius_lock_target_pad_haptic(uint8_t haptic);
 
-// A [`MediusLockTarget`] for one axis of a finger's position, for transforms alone. `axis` takes a
+// A [`MediusLockTarget`] for one axis of a finger's position, for transforms only. `axis` takes a
 // `MEDIUS_PAD_TOUCH_AXIS_*` constant; an unnamed byte is carried through and refused by the call that takes
 // the target.
 struct MediusLockTarget medius_lock_target_pad_touch_axis(uint8_t axis);
 
-// A [`MediusLockTarget`] for a game pad's light, for transforms alone. `light` takes
+// A [`MediusLockTarget`] for a game pad's light, for transforms only. `light` takes
 // `MEDIUS_PAD_LIGHT_MUTE` or `_GUIDE`; any other byte is carried through and refused by the call that takes
 // the target.
 struct MediusLockTarget medius_lock_target_pad_light(uint8_t light);
@@ -3670,12 +3682,14 @@ struct MediusTransform medius_transform_copy(struct MediusLockTarget source,
 // Exchange two controls of one kind.
 struct MediusTransform medius_transform_swap(struct MediusLockTarget a, struct MediusLockTarget b);
 
-// `transform` with the level a value source is past while the destination is down, or the counts of a mouse
-// axis for each press. The sign picks the side: 16000 is 16000 and up, -16000 is -16000 and down.
+// `transform` with its `level`. The destination is down while a value source is past it, or pressed once for
+// each `level` counts of a mouse axis. The sign picks the side: 16000 is 16000 and up, -16000 is -16000 and
+// down.
 struct MediusTransform medius_transform_past(struct MediusTransform transform,
                                              int32_t level);
 
-// `transform` with what a switch source gives while it's down, or for another source the factor in 65536ths.
+// `transform` with its `amount`: what a switch source gives while it's down, or any other source's factor in
+// 65536ths.
 struct MediusTransform medius_transform_amount(struct MediusTransform transform,
                                                int32_t amount);
 
@@ -3876,7 +3890,7 @@ bool medius_device_info_is_cloned(struct MediusDeviceInfo info);
 // watches, its `direction` `MEDIUS_DIRECTION_BOTH`, and the current sticks, triggers, fingers and outputs
 // it watches. An output the game hasn't set gives nothing. For a class another stream already watches, the
 // state is the class's last event, with that event's stamp. The state comes again after a reconnect or a
-// session release, whose changes went unseen.
+// session release, because the stream misses what changes during one.
 MediusStatus medius_device_catch_events(struct MediusDevice *dev,
                                         const struct MediusCatchFilter *filters,
                                         uintptr_t n,
@@ -3914,11 +3928,12 @@ uint64_t medius_event_stream_dropped(struct MediusEventStream *stream);
 
 // Subscribe to decoded input edges for `filters[0..n]`, writing the handle to `*out`. What is held when the
 // stream starts gives no press: a receive adds it to `medius_input_stream_held`, and its release is an
-// event. A usage that went down or came up while the link was dropped is one event once it's back.
+// event. A usage that went down or came up while the link was dropped gives one event once the link is back.
 //
 // Every filter must name an input class and cover both edges of a usage or both signs of an axis; build
-// them with `medius_catch_filter_watch*` or `medius_catch_filter_all_input`. A traffic class, the
-// everything filter, or a filter narrowed to one edge or sign is refused.
+// them with `medius_catch_filter_watch*` or `medius_catch_filter_all_input`. A traffic class, a keyboard's
+// lights, what the game sends a pad, the everything filter, or a filter narrowed to one edge or sign is
+// refused.
 //
 // # Safety
 // `filters` must point to `n` readable `MediusCatchFilter`; `dev` and `out` must be non-null.
@@ -4112,17 +4127,17 @@ void medius_mock_set_caps(struct MediusMockBox *mock, struct MediusCaps value);
 #endif
 
 #if defined(MEDIUS_FEATURE_MOCK)
-// Set only the mouse half of the capabilities.
+// Set only the mouse part of the capabilities.
 void medius_mock_set_mouse_caps(struct MediusMockBox *mock, struct MediusMouseCaps value);
 #endif
 
 #if defined(MEDIUS_FEATURE_MOCK)
-// Set only the keyboard half of the capabilities (and mark the keyboard class change-driven).
+// Set only the keyboard part of the capabilities (and mark the keyboard class change-driven).
 void medius_mock_set_kbd_caps(struct MediusMockBox *mock, struct MediusKbdCaps value);
 #endif
 
 #if defined(MEDIUS_FEATURE_MOCK)
-// Set only the pad half of the capabilities. A `kind` no `MEDIUS_PAD_KIND_*` constant names reads as
+// Set only the pad part of the capabilities. A `kind` no `MEDIUS_PAD_KIND_*` constant names reads as
 // `GENERIC`, as the wire decoder reads one.
 void medius_mock_set_pad_caps(struct MediusMockBox *mock,
                               struct MediusPadCaps value);

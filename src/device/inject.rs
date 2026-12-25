@@ -32,8 +32,8 @@ impl Device {
     }
 
     /// Soft-release: clear the injected press or lift the injected finger, leaving a hold on the real
-    /// device intact. On a motor, trigger effect or light, end an [`output`](Self::output): the device is
-    /// back to what the game set.
+    /// device intact. On a motor, trigger effect or light, end an [`output`](Self::output): the device
+    /// goes back to what the game set.
     pub fn release(&self, target: impl Into<ReleaseTarget>) -> Result<()> {
         match target.into() {
             ReleaseTarget::Usage(u) => self.inject(u, Action::SoftRelease),
@@ -177,7 +177,7 @@ pub(crate) fn validate_inject(u: Usage) -> Result<()> {
         return Err(Error::UnsupportedControl {
             what: "keyboard light",
             verb: "inject",
-            instead: "output to set it, and release that output",
+            instead: "output to set it and release to let it go",
         });
     }
     validate_usage(u)

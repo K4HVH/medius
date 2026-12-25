@@ -10,7 +10,7 @@ use crate::types::{BearingMode, EmitPace, RenderMode};
 
 use super::Device;
 
-/// Max box-name length in bytes (printable ASCII), the firmware's `CTRL_NAME_MAX`.
+/// Max box-name length in bytes (printable ASCII).
 pub const NAME_MAX: usize = 32;
 
 /// Emit-rate ceiling in Hz (the 1 ms frame-clock limit); the firmware clamps a higher

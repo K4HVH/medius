@@ -1,6 +1,6 @@
 //! Media-key command vocabulary: a media key by 16-bit Consumer usage.
 
-/// Media key by 16-bit HID Consumer usage (§3.11, v2.0.0).
+/// Media key by 16-bit HID Consumer usage (§3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MediaKey(pub u16);
 

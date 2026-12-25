@@ -218,7 +218,7 @@ pub(crate) fn validate_rule(rule: &RewriteRule) -> Result<()> {
             cap: room,
         });
     }
-    // Mirrors the box's head caps (rewrite_tab.h): 64 bytes on a report surface, 8+2048 on control.
+    // Mirrors the box's head caps: 64 bytes on a report surface, 8+2048 on control.
     const HEAD_REPORT: usize = 64;
     const HEAD_CONTROL: usize = 8 + 2048;
     let plen = rule.payload.len();

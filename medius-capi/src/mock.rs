@@ -100,7 +100,7 @@ pub unsafe extern "C" fn medius_mock_set_caps(mock: *mut MediusMockBox, value: M
     });
 }
 
-/// Set only the mouse half of the capabilities.
+/// Set only the mouse part of the capabilities.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_mouse_caps(
     mock: *mut MediusMockBox,
@@ -111,7 +111,7 @@ pub unsafe extern "C" fn medius_mock_set_mouse_caps(
     });
 }
 
-/// Set only the keyboard half of the capabilities (and mark the keyboard class change-driven).
+/// Set only the keyboard part of the capabilities (and mark the keyboard class change-driven).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_kbd_caps(mock: *mut MediusMockBox, value: MediusKbdCaps) {
     with_mock(mock, |m| {
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn medius_mock_set_kbd_caps(mock: *mut MediusMockBox, valu
     });
 }
 
-/// Set only the pad half of the capabilities. A `kind` no `MEDIUS_PAD_KIND_*` constant names reads as
+/// Set only the pad part of the capabilities. A `kind` no `MEDIUS_PAD_KIND_*` constant names reads as
 /// `GENERIC`, as the wire decoder reads one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_mock_set_pad_caps(mock: *mut MediusMockBox, value: MediusPadCaps) {

@@ -2,7 +2,7 @@
 //! ring, triggers and config, and ring/playback status.
 //!
 //! A firing trigger runs its clip verb on the box, with no host round trip. A [`ClipTrigger`] fires
-//! on a native control, something the game sends a pad, a keyboard's light or a bus event; a
+//! on a native control, an output the game sends a pad, a keyboard's light or a bus event; a
 //! [`ClipPacketTrigger`] on a packet crossing a traffic surface.
 
 use crate::protocol::opcode::{
@@ -91,8 +91,8 @@ impl ClipAction {
     }
 }
 
-/// What fires a [`ClipTrigger`]: anything a [`catch_events`](crate::Device::catch_events) stream reports,
-/// apart from traffic, which has [`ClipPacketTrigger`].
+/// What fires a [`ClipTrigger`]: a native control, an output the game sends a pad, a keyboard's light or a
+/// bus event. A packet fires a [`ClipPacketTrigger`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClipSource {
     /// A native button, key, media usage, pad button or pad finger, or a keyboard's light. The id 0xFFFF is
@@ -178,8 +178,8 @@ clip_source_from! {
 }
 
 /// Trigger on a control or a bus event: the `edge` of `on` drives `action`, optionally hiding the control
-/// from the game PC. A managed set of up to [`CLIP_TRIG_MAX`](crate::CLIP_TRIG_MAX), keyed by `on`, `edge`
-/// and the level's sign.
+/// ([`consume`](Self::consume)). A managed set of up to [`CLIP_TRIG_MAX`](crate::CLIP_TRIG_MAX), keyed by
+/// `on`, `edge` and the level's sign.
 ///
 /// ```
 /// # use medius::{Axis, BusEventKind, Button, ClipAction, ClipTrigger, Edge, PadAxis};
@@ -192,14 +192,15 @@ clip_source_from! {
 pub struct ClipTrigger {
     /// What fires the trigger.
     pub on: ClipSource,
-    /// Edge that fires the trigger. A mouse axis takes [`Edge::Press`] alone. A bus event fires on either.
+    /// Edge that fires the trigger. A mouse axis takes only [`Edge::Press`]. A bus event takes
+    /// [`Edge::Press`] or [`Edge::Release`], which mean the same.
     pub edge: Edge,
     /// Engine action the trigger drives.
     pub action: ClipAction,
-    /// How far a number goes, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a usage
-    /// or a bus event.
+    /// Level a number reaches, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a
+    /// usage or a bus event.
     pub level: i32,
-    /// Hide the control from the game PC until it's back.
+    /// Hide the control from its press edge until it's back; see [`consume`](Self::consume).
     pub consume: bool,
     /// Fire on the first of several native reports in a row, for a mouse axis.
     pub once_per_run: bool,
@@ -224,8 +225,10 @@ impl ClipTrigger {
         self
     }
 
-    /// Hide the control from the game PC: a usage until it's released, a number until it comes back from
-    /// the level. A bus event can't be hidden.
+    /// Hide the control once it's pressed or past the level: a usage until it's released, a number until it
+    /// comes back from the level, a mouse axis until the next native report. A pad output or a keyboard's
+    /// light is hidden from the real device, anything else from the game PC. On [`Edge::Release`] this does
+    /// nothing, and a bus event can't be hidden.
     pub fn consume(mut self) -> ClipTrigger {
         self.consume = true;
         self
@@ -641,13 +644,13 @@ impl ClipSettings {
     }
 }
 
-/// Max edges on one [`ClipFrame`], matching the firmware's `CLIP_EDGES_MAX`.
+/// Max edges on one [`ClipFrame`].
 pub const CLIP_EDGES_MAX: usize = 8;
-/// Max raw reports on one [`ClipFrame`], matching the firmware's `CLIP_RAW_MAX`.
+/// Max raw reports on one [`ClipFrame`].
 pub const CLIP_RAW_MAX: usize = 8;
-/// Max pad moves on one [`ClipFrame`], matching the firmware's `CLIP_MOVES_MAX`.
+/// Max pad moves on one [`ClipFrame`].
 pub const CLIP_MOVES_MAX: usize = 16;
-/// Max outputs on one [`ClipFrame`], matching the firmware's `CLIP_OUTS_MAX`.
+/// Max outputs on one [`ClipFrame`].
 pub const CLIP_OUTPUTS_MAX: usize = 16;
 /// Max encoded bytes of one [`ClipFrame`]: one `CLIP_APPEND` payload.
 pub const CLIP_ENTRY_MAX: usize = MAX_PAYLOAD;

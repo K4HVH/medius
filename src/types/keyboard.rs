@@ -2,7 +2,7 @@
 
 use crate::protocol::opcode::KEY_LIGHT_MAX;
 
-/// Keyboard key by HID usage (Keyboard/Keypad page, §3.10).
+/// Keyboard key by HID usage (Keyboard/Keypad page, §3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(pub u8);
 

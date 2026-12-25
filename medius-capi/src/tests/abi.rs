@@ -530,7 +530,7 @@ fn scale_and_bearing_cross_the_boundary() {
 
 #[test]
 fn scale_frames_carry_the_direction_and_the_number() {
-    // The payload bytes, derived from ctrl_proto.h: [class][id u16 LE][direction][scale i16 LE].
+    // The payload bytes: [class][id u16 LE][direction][scale i16 LE].
     let frames = native_frames(|d| {
         d.scale(medius::Axis::X, medius::Direction::Against, 40)
             .unwrap();

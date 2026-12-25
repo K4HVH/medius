@@ -632,8 +632,9 @@ class Device(Handle):
 
     def query_clip_triggers(self) -> List[ClipTrigger]:
         """`QUERY(CLIP_TRIGGERS)` (§4.20): the clip triggers the box holds, in the order they were bound,
-        each in the shape `ClipHandle.bind` takes. The box runs those one report fires in that order.
-        A trigger on every class at once, which another program bound, is left out.
+        each in the shape `ClipHandle.bind` takes. If one number or bus event fires several, the box
+        runs them in that order. A trigger on every class at once, which another program bound, is left
+        out.
         `ClipHandle.query_config` reads the packet triggers."""
         out = _native.MediusClipTriggers()
         check(self._call(_native.lib.medius_device_query_clip_triggers, ctypes.byref(out)))
@@ -835,18 +836,18 @@ class Device(Handle):
         never another entry's result, and what several give one control adds up.
 
         A usage no device has raises `InvalidArgError`, and a pair the op doesn't take
-        `TransformOpFieldsError`. A level or an amount the pair needs and lacks, or has and doesn't use,
-        raises `TransformValueError`. An entry beyond the table's capacity raises
-        `TransformTableFullError`. `query_transforms` confirms what the box holds, and omits an entry
-        naming a control the clone does not declare.
+        `TransformOpFieldsError`. A pair that needs a `level` or an `amount` and has none raises
+        `TransformValueError`. So does a pair given one it doesn't take. An entry beyond the table's
+        capacity raises `TransformTableFullError`. `query_transforms` confirms what the box holds, and
+        omits an entry naming a control the clone does not declare.
         """
         c = transform_to_c(transform)
         check(self._call(_native.lib.medius_device_transform, ctypes.byref(c)))
 
     def untransform(self, transform: Transform) -> None:
-        """`TRANSFORM` remove (§3.15): drop the transforms with this source and destination, or with a
-        `level`, the one on that side of 0. The op and amount are ignored. A no-op on the box if it holds
-        none."""
+        """`TRANSFORM` remove (§3.15): drop every transform with this source and destination, whatever
+        its op and amount. With a `level` other than 0, drop only the one on that side of 0. A no-op on
+        the box if it holds none."""
         c = transform_to_c(transform)
         check(self._call(_native.lib.medius_device_untransform, ctypes.byref(c)))
 
@@ -896,7 +897,7 @@ class Device(Handle):
         watches, its `direction` `Direction.BOTH`, and the current sticks, triggers, fingers and outputs
         it watches. An output the game hasn't set gives nothing. For a class another stream already
         watches, the state is the class's last event, with that event's stamp. The state comes again
-        after a reconnect or a session release, whose changes went unseen.
+        after a reconnect or a session release, because the stream misses what changes during one.
         """
         seq = [filters] if isinstance(filters, CatchFilter) else list(filters)
         arr = (_native.MediusCatchFilter * len(seq))(*[f._c for f in seq])

@@ -54,7 +54,7 @@ use crate::types::{
 
 #[derive(Debug)]
 struct State {
-    // One session per chip, indexed by the target byte, as ctrl_update.c keeps them.
+    // One session per chip, indexed by the target byte.
     update: [MockUpdate; 2],
     update_data_seq: u8,
     replied: Vec<Vec<u8>>,
@@ -117,7 +117,7 @@ struct State {
     firmware_pending: u32,
     // Whether a frame has arrived since the device chip booted: the first one gets a hello first.
     pc_seen: bool,
-    // session_ctr.h: a command other than a QUERY since the session counter last counted.
+    // Whether a command other than a QUERY has arrived since the session counter last counted.
     session_dirty: bool,
     // Whether a clone is up: a device is attached and cloned.
     clone_up: bool,
@@ -184,13 +184,13 @@ struct MockPacketTrigger {
     live: bool,
 }
 
-// pkt_head_eq in the firmware's pkt_match.h: the first `n` match bytes against the head, under the mask.
+// The first `n` match bytes against the head, under the mask.
 fn pkt_head_eq(match_bytes: &[u8], mask: &[u8], n: usize, head: &[u8]) -> bool {
     head.len() >= n && (0..n).all(|j| head[j] & mask[j] == match_bytes[j])
 }
 
 impl MockPacketTrigger {
-    // pkt_match_score: how specific this trigger is for a packet, `None` when it is no candidate.
+    // How specific this trigger is for a packet, `None` when it is no candidate.
     fn score(&self, class: u8, id: u16, dir: u8, head: &[u8]) -> Option<u32> {
         let id_rank = match (self.class == class, self.id) {
             (true, i) if i == id => 2,
@@ -208,7 +208,7 @@ impl MockPacketTrigger {
     }
 }
 
-// The clip trigger set's packet triggers, modelled on the firmware's clip_ptrig.h.
+// The clip trigger set's packet triggers, modelled on the box's.
 #[derive(Debug, Default)]
 struct PacketTriggers {
     rows: Vec<MockPacketTrigger>,
@@ -219,7 +219,7 @@ impl PacketTriggers {
         self.rows.iter().map(|r| r.match_bytes.len()).sum()
     }
 
-    // clip_ptrig_set: add, overwrite or remove one trigger, or refuse the frame whole. Returns the
+    // Add, overwrite or remove one trigger, or refuse the frame whole. Returns the
     // index of the trigger it set or removed.
     #[allow(clippy::too_many_arguments)]
     fn set(
@@ -311,12 +311,12 @@ impl PacketTriggers {
         Some(self.rows.len() - 1)
     }
 
-    // clip_ptrig_drop_consuming: the opt-in went off, and consuming a packet is dropping traffic.
+    // The opt-in went off, and consuming a packet is dropping traffic.
     fn drop_consuming(&mut self) {
         self.rows.retain(|r| r.flags & CLIP_TRIG_F_CONSUME == 0);
     }
 
-    // clip_ptrig_packet: every RUN trigger on this exact address updates its run, top-ranked or not;
+    // Every RUN trigger on this exact address updates its run, top-ranked or not;
     // the top-ranked trigger is charged a hit.
     fn packet(&mut self, class: u8, id: u16, dir: u8, head: &[u8]) -> (Option<u8>, bool) {
         let mut top: Option<(usize, u32)> = None;
@@ -473,22 +473,22 @@ impl Default for State {
 }
 
 // The box's lock table, modelled as the firmware holds it, so `RESP(LOCKS)` replies as a box does.
-const LOCK_TGT_BTN_BASE: usize = 4; // CTRL_LOCK_TGT_BTN_BASE: 4 axes (X, Y, wheel, pan) precede the buttons
+const LOCK_TGT_BTN_BASE: usize = 4; // 4 axes (X, Y, wheel, pan) precede the buttons
 const LOCK_TGT_COUNT: usize = LOCK_TGT_BTN_BASE + MAX_BUTTONS as usize; // 4 axes + 16 buttons
 const LOCK_SLOT_WITH: usize = 2;
 const SLOT_DIRS: [u8; 4] = [LOCK_DIR_POS, LOCK_DIR_NEG, LOCK_DIR_WITH, LOCK_DIR_AGAINST];
-// CTRL_RESP_LOCKS_MAXN and INPUT_MEDIA_MAX: past either the box drops entries with no signal.
+// Past either of these the box drops entries with no signal.
 const RESP_LOCKS_MAXN: usize = 85;
 const MEDIA_LOCK_MAX: usize = 8;
-// The rest of ctrl_proto.h's reply bounds.
-const NAME_MAX: usize = 32; // CTRL_NAME_MAX
-const DEVICE_INFO_PRODUCT_MAX: usize = 127; // CTRL_DEVICE_INFO_PRODUCT_MAX
-const CATCH_MAXN: usize = 32; // CTRL_CATCH_MAXN
-const USAGE_EVENT_MAX: usize = 40; // CTRL_USAGE_EVENT_MAX
-const CLIP_HELD_MAX: usize = USAGE_EVENT_MAX; // CTRL_CLIP_HELD_MAX, defined as CTRL_USAGE_EVENT_MAX
-const TRAFFIC_DATA_MAX: usize = 180; // CTRL_TRAFFIC_DATA_MAX
+// The box's other reply bounds.
+const NAME_MAX: usize = 32;
+const DEVICE_INFO_PRODUCT_MAX: usize = 127;
+const CATCH_MAXN: usize = 32;
+const USAGE_EVENT_MAX: usize = 40;
+const CLIP_HELD_MAX: usize = USAGE_EVENT_MAX;
+const TRAFFIC_DATA_MAX: usize = 180;
 const XFER_CHUNK: usize = 448;
-const PATCH_POOL: usize = 1024; // PATCH_POOL, the bytes every stored patch shares
+const PATCH_POOL: usize = 1024; // the bytes every stored patch shares
 // How long a booted device chip takes to clone the attached device again.
 const BOOT_CLONE_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 // The main loop's longest tick: an opt-in toggle re-presents the clone up to this long after the
@@ -562,11 +562,10 @@ impl LockTable {
         }
     }
 
-    // A button blanket writes `n_buttons` rows and a higher id is dropped, as the firmware caps at
-    // `nbtn`.
+    // A button blanket writes `n_buttons` rows and the box drops a higher id.
     pub(crate) fn apply(&mut self, class: u8, id: u16, dir: u8, scale: i16, n_buttons: u8) {
         // One bit has nothing to reverse, so the box writes nothing for a negative on a momentary
-        // class (usbdev_set_lock).
+        // class.
         if scale < 0 && class != LOCK_CLS_AXIS {
             return;
         }
@@ -779,7 +778,7 @@ impl LockTable {
 }
 
 impl State {
-    // One UPDATE op as ctrl_update.c runs it: `(target, status, arg)` for the reply, `None` when
+    // One UPDATE op as the box runs it: `(target, status, arg)` for the reply, `None` when
     // the box owes none. ACTIVATE is box-wide and replied to as the device chip; the other ops name
     // their chip, and a target byte naming neither is ignored.
     fn update_op(&mut self, payload: &[u8]) -> Option<(u8, u8, u32)> {
@@ -897,7 +896,7 @@ impl State {
                 return;
             }
         }
-        // rewrite_tab_set checks the payload against the pool (less what an overwrite frees), then
+        // The box checks the payload against the pool (less what an overwrite frees), then
         // the entry count. Either refusal for room sets full.
         let used: usize = self
             .rewrites
@@ -1001,7 +1000,7 @@ impl State {
     }
 
     // RST_F_NVS wipes everything in NVS, back to `State::default`'s values, where a wiped box boots.
-    // The clip config is soft state and goes with the rest of it (clip_lifecycle_reset_locked).
+    // The clip config is soft state and goes with the rest of it.
     fn reset_persistent(&mut self) {
         self.version.name = String::new();
         // Only `allowed` is stored; the box re-derives over_capacity and clone_imperfect when it
@@ -1062,7 +1061,7 @@ impl State {
         self.clone_up = false;
     }
 
-    // session_released: one release counts once, and only after a command that could have set something.
+    // One release counts once, and only after a command that could have set something.
     fn count_release(&mut self) {
         if self.session_dirty {
             self.stats.session = self.stats.session.wrapping_add(1);
@@ -1070,7 +1069,7 @@ impl State {
         self.session_dirty = false;
     }
 
-    // What stop_locked and usbdev_safety_clear release: the session, as a replug of the device.
+    // Releases the session, as the box does when the device is replugged.
     fn release_session(&mut self) {
         self.table = LockTable::default();
         self.clear_catch();
@@ -1088,7 +1087,7 @@ impl State {
         self.subscribed_full = false;
     }
 
-    // usbdev_set_catch: one entry on or off, or the whole table off.
+    // One entry on or off, or the whole table off.
     fn apply_catch_frame(&mut self, p: &[u8]) {
         let &[class, lo, hi, dir, state, capture] = p else {
             return;
@@ -1115,7 +1114,7 @@ impl State {
         }
     }
 
-    // catch_starts_locked: what stands now of each class a new entry covers and the clone has a control of.
+    // Sends what stands now of each class a new entry covers and the clone has a control of.
     fn send_starts(&mut self, new: CatchFilter) {
         if !self.clone_up || !self.respond {
             return;
@@ -1460,7 +1459,7 @@ impl State {
         if pos.is_some_and(|i| self.patches[i].bytes == bytes) {
             return;
         }
-        // patch_set_put checks the bytes against the pool (less what an overwrite frees), then the
+        // The box checks the bytes against the pool (less what an overwrite frees), then the
         // entry count. Either refusal for room sets full and keeps what was stored.
         let used: usize = self
             .patches
@@ -1497,8 +1496,7 @@ impl State {
                 let changed = self.imperfect.allowed != (*allow != 0);
                 self.imperfect.allowed = *allow != 0;
                 if !self.imperfect.allowed {
-                    // Opt-off drops the consuming packet triggers and clears the rewrite table
-                    // (usbdev_set_imperfect_allowed).
+                    // Opt-off drops the consuming packet triggers and clears the rewrite table.
                     let held = self.packet_triggers.rows.len();
                     self.packet_triggers.drop_consuming();
                     let dropped =
@@ -1582,7 +1580,7 @@ fn pad_has(pad: &PadCaps, class: u8, id: u16) -> bool {
 fn version_payload(v: &Version) -> Vec<u8> {
     let mut p = vec![0u8, v.proto_ver, v.fw_major, v.fw_minor, v.fw_patch];
     p.extend_from_slice(&v.mac);
-    // usbdev_box_name_copy stops at CTRL_NAME_MAX, so a longer name reads back cut.
+    // The box copies at most NAME_MAX bytes, so a longer name reads back cut.
     p.extend_from_slice(&v.name.as_bytes()[..v.name.len().min(NAME_MAX)]);
     p
 }
@@ -1608,7 +1606,7 @@ fn device_info_payload(m: &DeviceInfo) -> Vec<u8> {
     p.extend_from_slice(&m.bcd_usb.to_le_bytes());
     p.push(flags);
     p.push(kind);
-    // The reply copies at most CTRL_DEVICE_INFO_PRODUCT_MAX bytes of the product tail.
+    // The reply copies at most DEVICE_INFO_PRODUCT_MAX bytes of the product tail.
     p.extend_from_slice(&m.product.as_bytes()[..m.product.len().min(DEVICE_INFO_PRODUCT_MAX)]);
     p
 }
@@ -1697,7 +1695,7 @@ fn stats_payload(s: Stats) -> Vec<u8> {
 }
 
 fn locks_payload(l: &Locks) -> Vec<u8> {
-    // The box stops appending at RESP_LOCKS_MAXN and replies with what fit (ctrl_locks_append), so
+    // The box stops appending at RESP_LOCKS_MAXN and replies with what fit, so
     // a longer `Locks` truncates here.
     let entries = &l.entries()[..l.entries().len().min(RESP_LOCKS_MAXN)];
     let mut p = vec![6u8, entries.len() as u8];
@@ -1726,7 +1724,7 @@ fn catch_resp_payload(c: &CatchState) -> Vec<u8> {
         .age
         .map_or(u16::MAX, |d| d.as_millis().min(u16::MAX as u128 - 1) as u16);
     p.extend_from_slice(&age.to_le_bytes());
-    // ctrl_catch_append stops at CTRL_CATCH_MAXN, the table's size.
+    // The box stops at CATCH_MAXN, the table's size.
     let entries = &c.entries[..c.entries.len().min(CATCH_MAXN)];
     p.push(entries.len() as u8);
     for e in entries {
@@ -1791,7 +1789,7 @@ fn options_emit_payload(
     let (advertised, active) = match force_hz.filter(|hz| *hz != 0 && allowed) {
         None => (native_hz, false),
         Some(hz) => {
-            // As rate_force_binterval: a host rounds a full-speed interval down to a power of two,
+            // A host rounds a full-speed interval down to a power of two,
             // so the box advertises only those.
             let n = ((1000u32 + hz as u32 / 2) / hz as u32).min(128);
             let mut p = 1u32;
@@ -1850,7 +1848,7 @@ fn clip_status_payload(c: &ClipStatus, cfg: &ClipSettings, packets: &PacketTrigg
     p.extend_from_slice(&c.xfers.to_le_bytes());
     p.extend_from_slice(&c.xfer_errs.to_le_bytes());
     p.extend_from_slice(&c.gated.to_le_bytes());
-    // ctrl_clip_held_append stops at CTRL_CLIP_HELD_MAX.
+    // The box stops at CLIP_HELD_MAX.
     let held = &c.held[..c.held.len().min(CLIP_HELD_MAX)];
     p.push(held.len() as u8);
     for u in held {
@@ -1866,7 +1864,7 @@ fn clip_status_payload(c: &ClipStatus, cfg: &ClipSettings, packets: &PacketTrigg
         })
         | (if cfg.ride { CLIP_CFG_F_RIDE } else { 0 });
     p.push(flags);
-    // ctrl_clip_ptrig_append: the command that set each trigger, with the count spliced in.
+    // The command that set each trigger, with the count spliced in.
     p.push(packets.rows.len() as u8);
     for r in &packets.rows {
         p.push(r.class);
@@ -1891,7 +1889,7 @@ fn clip_triggers_payload(triggers: &[ClipTrigger]) -> Vec<u8> {
     p
 }
 
-// Whether the box stores the rule, mirroring rewrite_action_ok in rewrite_tab.h.
+// Whether the box stores the rule.
 fn rewrite_admissible(cls: u8, action: u8, offset: u16, payload: &[u8]) -> bool {
     let ctl = cls == CATCH_CLS_CONTROL;
     let any = cls == CATCH_CLS_ANY;
@@ -2045,7 +2043,7 @@ fn usage_event_payload(
     direction: Direction,
     usages: &[Usage],
 ) -> Vec<u8> {
-    // ctrl_usage_append stops at CTRL_USAGE_EVENT_MAX.
+    // The box stops at USAGE_EVENT_MAX.
     let usages = &usages[..usages.len().min(USAGE_EVENT_MAX)];
     let mut p = Vec::with_capacity(8 + 3 * usages.len());
     p.extend_from_slice(&ts_us.to_le_bytes());
@@ -2278,14 +2276,14 @@ impl MockBox {
                 seq,
                 payload: payload.to_vec(),
             });
-            // The first frame after a boot is replied to after a hello (ctrl_link's first contact).
+            // The first frame after a boot is replied to after a hello.
             let mut lead = Vec::new();
             if !st.pc_seen {
                 st.pc_seen = true;
                 lead = encode(FrameType::Resp, 0, &version_payload(&st.version)).expect("fits");
             }
             st.advance(std::time::Instant::now());
-            // A command may set session state: marked before it runs and again after (ctrl_cmd.c). A
+            // A command may set session state: marked before it runs and again after. A
             // RESET releases everything, so it marks nothing.
             let command = ty != FrameType::Query && ty != FrameType::Reset;
             #[cfg(test)]
@@ -2311,7 +2309,7 @@ impl MockBox {
                 FrameType::Patch => st.apply_patch_frame(payload),
                 FrameType::Transform => st.apply_transform_frame(payload),
                 FrameType::ClipTrigger => st.apply_clip_trigger_frame(payload),
-                // The ring takes an append once a clone is up (clip_clock_ready), and CLEAR empties it.
+                // The ring takes an append once a clone is up, and CLEAR empties it.
                 FrameType::ClipAppend if st.clone_up => {
                     st.clip.total = st.clip.total.saturating_add(payload.len() as u32);
                 }
@@ -2320,7 +2318,7 @@ impl MockBox {
                     st.clip.played = 0;
                     st.clip.state = ClipState::Idle;
                 }
-                // RESET clears every lock along with the injection, as input_reset does. The bearing
+                // RESET clears every lock along with the injection. The bearing
                 // option is NVS-backed and survives it. The rewrite table clears too (§3.14).
                 // A short frame does nothing, the way the box gates every command on its length.
                 FrameType::Reset if !payload.is_empty() => {
@@ -2392,7 +2390,7 @@ impl MockBox {
                             encode(FrameType::Resp, seq, &[1, f[0], f[1]]).expect("resp fits")
                         }
                         Some(2) => {
-                            // With no clone the identity reads all-zero, as usbdev_clone_info leaves it.
+                            // With no clone the identity reads all-zero.
                             let info = if st.clone_up {
                                 st.device_info.clone()
                             } else {
@@ -2402,7 +2400,7 @@ impl MockBox {
                                 .expect("resp fits")
                         }
                         Some(3) => {
-                            // With no clone every field reads zero, as usbdev_clone_caps leaves them.
+                            // With no clone every field reads zero.
                             let caps = if st.clone_up {
                                 st.caps
                             } else {
@@ -2949,8 +2947,8 @@ impl MockBox {
 
     /// Push a `LOG` line as if from the box; it surfaces on `logs()`.
     pub fn push_log(&self, level: LogLevel, text: &str) {
-        // The only bound on LOG text is the frame's, less the level byte (emit_log_frame's 160-byte
-        // buffer is one emitter's). Cut in bytes, as the box copies; a split char decodes lossily.
+        // The only bound on LOG text is the frame's, less the level byte.
+        // Cut in bytes, as the box copies; a split char decodes lossily.
         let n = text.len().min(crate::protocol::opcode::MAX_PAYLOAD - 1);
         let mut payload = Vec::with_capacity(1 + n);
         payload.push(level.as_u8());
@@ -2992,7 +2990,7 @@ impl MockBox {
         p.push(direction.as_u8());
         p.push(flags);
         p.extend_from_slice(&true_len.to_le_bytes());
-        // ctrl_pack_traffic_event cuts the copy at CTRL_TRAFFIC_DATA_MAX; `true_len` keeps the
+        // The box cuts the copy at TRAFFIC_DATA_MAX; `true_len` keeps the
         // pre-cut length, so a truncated capture describes itself.
         p.extend_from_slice(&bytes[..bytes.len().min(TRAFFIC_DATA_MAX)]);
         self.transport.push_frame(FrameType::TrafficEvent, seq, &p);

@@ -14,7 +14,7 @@ use crate::types::{
     Setup, Usage,
 };
 
-// The whole stream as one piece, the way the firmware's ring holds it.
+// The whole stream as one piece, the way the box's ring holds it.
 fn bytes(b: &ClipBuilder) -> Vec<u8> {
     encode_chunks(b, usize::MAX).unwrap().concat()
 }
@@ -1758,8 +1758,7 @@ mod packet_trigger {
             assert_eq!(read[7].trigger, wide(8, ClipAction::Start));
         }
 
-        // pkt_match_score's order, case for case with test_clip_ptrig.c, on a class that carries both
-        // flows.
+        // The box's order of precedence, on a class that carries both flows.
         #[test]
         fn the_most_specific_trigger_wins_a_packet() {
             let mock = MockBox::new();
@@ -1851,7 +1850,7 @@ mod packet_trigger {
             assert_eq!(hits, vec![1, 0]);
         }
 
-        // once_per_run, case for case with test_clip_ptrig.c: the selector keeps another report ID
+        // once_per_run: the selector keeps another report ID
         // on the same interface out of the run.
         #[test]
         fn a_run_fires_once_and_its_selector_picks_the_stream() {

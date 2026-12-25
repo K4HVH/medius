@@ -1,4 +1,4 @@
-//! Frame opcodes and wire constants, pinned to `ctrl_proto.h` / `control-protocol.md`.
+//! Frame opcodes and wire constants of the control protocol.
 
 use core::fmt;
 
@@ -133,7 +133,7 @@ pub const CLIP_SET_AUTOLOCK: u8 = 0;
 pub const CLIP_SET_LOOP: u8 = 1;
 pub const CLIP_SET_RETAIN: u8 = 2;
 pub const CLIP_SET_RIDE: u8 = 3;
-/// Most triggers on controls and bus events the box holds (`CLIP_TRIG_MAX`).
+/// Most triggers on controls and bus events the box holds.
 pub const CLIP_TRIG_MAX: usize = 32;
 /// `RESP(CLIP_TRIGGERS)` bytes per entry: `[class][id u16][edge][action][flags][level i32]`.
 pub const CLIP_TRIG_ENTRY: usize = 10;
@@ -142,9 +142,9 @@ pub const CLIP_TRIG_F_PRESENT: u8 = 0x01;
 pub const CLIP_TRIG_F_CONSUME: u8 = 0x02;
 /// Motion or packet trigger: the verb runs on the first match of a run.
 pub const CLIP_TRIG_F_RUN: u8 = 0x04;
-/// Packet triggers the box holds beside the others (`CLIP_PKT_TRIG_MAX`).
+/// Packet triggers the box holds beside the others.
 pub const CLIP_PKT_TRIG_MAX: usize = 8;
-/// Match bytes the box holds across every packet trigger (`CLIP_PKT_MATCH_POOL`); the pool keeps
+/// Match bytes the box holds across every packet trigger; the pool keeps
 /// `RESP(CLIP)` within one frame.
 pub const CLIP_PKT_MATCH_POOL: usize = 112;
 /// `CLIP_TRIGGER` bytes ahead of a packet trigger's match: `[class][id u16][dir][action][flags][slen][mlen]`.
@@ -191,7 +191,7 @@ pub const BTN_SIDE2: u8 = 4;
 /// Count of *named* buttons; ids past it are numeric and drive up to the clone's declared count.
 pub const BTN_COUNT: u8 = 5;
 /// Ceiling on injectable/lockable/catchable buttons: the widest devices owned declare 16 in one run;
-/// a wider device is capped here. Mirrors the firmware's `MAX_BUTTONS`.
+/// a wider device is capped here.
 pub const MAX_BUTTONS: u8 = 16;
 
 /// Clear the injected press; the native state applies.
@@ -252,7 +252,7 @@ pub const CATCH_CLS_ANY: u8 = 0xFF;
 /// `CATCH` id wildcard: every id within the class (§3.9), the same sentinel `LOCK` uses.
 pub const CATCH_ID_ANY: u16 = 0xFFFF;
 
-/// Entries the box's subscription table holds (`CATCH_TAB_MAX`). The box refuses more and signals
+/// Entries the box's subscription table holds. The box refuses more and signals
 /// it only in `RESP(CATCH).table_full`.
 pub const CATCH_MAX_ENTRIES: usize = 32;
 
@@ -330,31 +330,31 @@ pub const PATCH_APPLY: u8 = 0xFE;
 /// `PATCH` engine verb: erase the real device's stored set; a patched clone re-presents unpatched.
 pub const PATCH_CLEAR: u8 = 0xFF;
 
-/// Entries the box's rewrite table holds (`REWRITE_TAB_MAX`); past it a rule is refused, flagged in
+/// Entries the box's rewrite table holds; past it a rule is refused, flagged in
 /// `RESP(REWRITE).table_full`.
 pub const REWRITE_MAX_ENTRIES: usize = 32;
-/// Payload bytes the rewrite table holds across all rules (`REWRITE_POOL`), match and mask bytes
+/// Payload bytes the rewrite table holds across all rules, match and mask bytes
 /// excluded; a rule that does not fit is refused, flagged in `RESP(REWRITE).table_full`.
 pub const REWRITE_PAYLOAD_POOL: usize = 2048;
-/// Entries the box's descriptor-patch store holds (`PATCH_MAX`); past it a patch is refused, flagged
+/// Entries the box's descriptor-patch store holds; past it a patch is refused, flagged
 /// in `RESP(PATCHES).table_full`.
 pub const PATCH_MAX_ENTRIES: usize = 16;
-/// Max `match`/`mask` bytes the box compares against a packet head (`PKT_MATCH_MAX`), for rewrite
+/// Max `match`/`mask` bytes the box compares against a packet head, for rewrite
 /// rules and clip packet triggers alike.
 pub const PKT_MATCH_MAX: usize = 16;
-/// Max `match`/`mask` bytes one rewrite rule compares (`REWRITE_MATCH_MAX`).
+/// Max `match`/`mask` bytes one rewrite rule compares.
 pub const REWRITE_MATCH_MAX: usize = PKT_MATCH_MAX;
 
-// `TRANSFORM` op byte (§3.15, `CTRL_XF_*`): a field operation on the semantic path.
+// `TRANSFORM` op byte (§3.15).
 // `sclass`/`dclass` are `LOCK`'s classes and `CLS_KEY_LIGHT`.
 pub const TF_REMAP: u8 = 0;
 /// Two remaps, one each way.
 pub const TF_SWAP: u8 = 1;
 /// `TF_REMAP` that leaves the source.
 pub const TF_COPY: u8 = 2;
-/// Ops the box admits (`CTRL_XF_OP_COUNT`): a byte at or above it is refused.
+/// Ops the box admits: a byte at or above it is refused.
 pub const TF_OP_COUNT: u8 = 3;
-/// A transform's `amount` as a factor of 1 (`CTRL_XF_UNIT`).
+/// A transform's `amount` as a factor of 1.
 pub const TF_UNIT: i32 = 65536;
 /// `RESP(TRANSFORMS)` bytes per entry.
 pub const TF_ENTRY: usize = 15;
@@ -362,10 +362,10 @@ pub const TF_ENTRY: usize = 15;
 pub const Q_TRANSFORMS: u8 = 16;
 /// Clip triggers on controls and bus events (§4.20).
 pub const Q_CLIP_TRIGGERS: u8 = 17;
-/// Entries the box's transform table holds (`CTRL_TRANSFORM_MAXN`); past it an entry is refused,
+/// Entries the box's transform table holds; past it an entry is refused,
 /// flagged in `RESP(TRANSFORMS).table_full`.
 pub const TRANSFORM_MAX_ENTRIES: usize = 32;
-/// `RESP(TRANSFORMS).flags` bit 0 (`CTRL_TRANSFORM_F_FULL`): the table is full.
+/// `RESP(TRANSFORMS).flags` bit 0: an entry was refused because the table was full.
 pub const TF_F_FULL: u8 = 0x01;
 
 /// `LOCK` class byte (§3.8): momentary usages share `INJECT`'s space, plus a relative-axis class.
@@ -441,8 +441,8 @@ pub const PAD_EFFECT_BYTES: usize = 11;
 
 /// `RATE` flag: estimator window full (same source as [`H_RATE_CONFIDENT`], §4.5).
 pub const RATE_CONFIDENT: u8 = 0x01;
-/// `RATE` flag: the active input is change-driven (keyboard/media); no continuous cadence, so only
-/// the poll period applies.
+/// `RATE` flag: the active input is change-driven (a keyboard, media keys or a pad that reports on
+/// change); no continuous cadence, so only the poll period applies.
 pub const RATE_CHANGE_DRIVEN: u8 = 0x02;
 
 pub const LOG_ERROR: u8 = 0;

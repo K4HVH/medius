@@ -682,8 +682,7 @@ mod linux {
         {
             // With the opt-in on, a force re-clones and drops the control port mid-suite. So this
             // runs faithful-only, where the box stores the request inert: force_active stays 0 and
-            // advertised_hz stays native, which an echo can't fake. tools/validate_rate_force.py
-            // covers the descriptor half, with the reboot.
+            // advertised_hz stays native, which an echo can't fake.
             let dev = device.as_ref().unwrap();
             let allowed = dev.query_imperfect().map(|i| i.allowed).unwrap_or(true);
             if allowed {

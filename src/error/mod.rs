@@ -39,8 +39,8 @@ pub enum Error {
     LockScaleRange { scale: i16, min: i16, max: i16 },
 
     #[error(
-        "lock scale {scale} reverses, but class {class} has nothing to reverse: only an axis with two \
-         signs has (a mouse axis, a stick or a motion axis); use 0 or more"
+        "lock scale {scale} reverses, but this control (class {class}) has no negative side; use 0 or \
+         more. Only a mouse axis, a stick axis or a motion axis takes a negative scale"
     )]
     LockScaleUsage { scale: i16, class: u8 },
 

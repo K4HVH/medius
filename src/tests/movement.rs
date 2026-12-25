@@ -1,4 +1,4 @@
-//! `MOVE` payload bytes and the per-command movement-riding override, pinned to the `ctrl_proto.h` wire format.
+//! `MOVE` payload bytes and the per-command movement-riding override, pinned to the wire format.
 
 use crate::protocol::command::move_payload;
 use crate::protocol::opcode::{MV_F_DISCARD, MV_F_FLUSH, MV_F_NOW};

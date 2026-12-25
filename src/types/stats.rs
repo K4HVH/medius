@@ -28,10 +28,11 @@ pub struct Stats {
     pub host_rx_drops: u32,
     /// Relayed traffic and commands that went no further, never native input.
     pub relay_drops: u32,
-    /// Times the box released host-set session state (locks, held input, subscriptions, rules,
-    /// transforms, the clip, an LED override), or a pad connected after it discarded a press or held
-    /// value for want of one. 0 at boot; wraps, so compare for inequality. The crate watches it and
-    /// re-sends all of that state except the LED override.
+    /// Times the box released host-set session state (locks, held input and outputs, subscriptions,
+    /// rules, transforms, the clip, an LED override), or a pad connected after it discarded a press or
+    /// held value for want of one. 0 at boot; wraps, so compare for inequality. The crate watches it and
+    /// re-sends that state, except the LED override and the clip's loaded frames
+    /// ([`ClipHandle::lost`](crate::ClipHandle::lost) reports those).
     pub session: u16,
     /// Restarts of the host chip since the device chip booted.
     pub host_restarts: u16,

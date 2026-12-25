@@ -12,8 +12,8 @@ pub struct Rate {
     /// The estimator window is full, so `native_period_us` can be trusted (mirrors HEALTH
     /// `rate_confident`).
     pub confident: bool,
-    /// The active input is change-driven (keyboard/media): no continuous cadence, so only
-    /// `poll_period_us` applies.
+    /// The active input is change-driven (a keyboard, media keys or a pad that reports on change): no
+    /// continuous cadence, so only `poll_period_us` applies.
     pub change_driven: bool,
 }
 

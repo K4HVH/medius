@@ -55,7 +55,7 @@ impl Device {
     ///
     /// A control the pad lacks is ignored with no reply; [`Caps::pad`](crate::Caps::pad) says what it
     /// has. With no pad connected (a wireless one that's asleep), the box discards the value, and the
-    /// library sends it again once the pad connects.
+    /// crate sends it again once the pad connects.
     ///
     /// ```no_run
     /// # use medius::{Device, PadStick, PadTouch, Result};
@@ -109,7 +109,8 @@ impl Device {
     }
 
     /// `MOVE` (finger): where the injected finger is once [`press`](Self::press) puts it down, 0 to 65535
-    /// across the touchpad, with right and down positive. It stays until changed; as
+    /// across the touchpad, with right and down positive. 0, 0 is the top left corner, and the finger stays
+    /// where it is until its next move. Successive positions are reached as in
     /// [`move_stick`](Self::move_stick).
     pub fn move_finger(&self, finger: PadTouch, x: u16, y: u16) -> Result<()> {
         self.move_pad(Motion::Finger { finger, x, y }, MoveTiming::Ride)

@@ -1,4 +1,4 @@
-//! Decoded `RESP(IMPERFECT)`: the imperfect-clone opt-in and the clone's status against it (§4.14).
+//! Decoded `RESP(OPTIONS, IMPERFECT)`: the imperfect-clone opt-in and the clone's status against it (§4.14).
 
 /// Imperfect-clone opt-in and the real device's status against it (§4.14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

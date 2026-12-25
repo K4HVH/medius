@@ -17,16 +17,16 @@ pub const MEDIUS_MAX_NAME: usize = 33;
 /// Control adapter serial string capacity.
 pub const MEDIUS_MAX_SERIAL: usize = 128;
 
-/// Box CATCH subscription table size (firmware `CTRL_CATCH_MAXN`).
+/// Box CATCH subscription table size.
 pub const MEDIUS_MAX_CATCH_ENTRIES: usize = 32;
-/// Most traffic payload bytes per event (firmware `CTRL_TRAFFIC_DATA_MAX`).
+/// Most traffic payload bytes per event.
 pub const MEDIUS_MAX_TRAFFIC_BYTES: usize = 180;
 
 /// Most rows in a decoded `RESP(REWRITE)` (firmware `REWRITE_TAB_MAX`).
 pub const MEDIUS_MAX_REWRITE_ENTRIES: usize = 32;
 /// Most rows in a decoded `RESP(PATCHES)` (firmware `PATCH_MAX`).
 pub const MEDIUS_MAX_PATCH_ENTRIES: usize = 16;
-/// Most entries in a decoded `RESP(TRANSFORMS)` (firmware `CTRL_TRANSFORM_MAXN`).
+/// Most entries in a decoded `RESP(TRANSFORMS)`.
 pub const MEDIUS_MAX_TRANSFORM_ENTRIES: usize = 32;
 /// Most `match`/`mask` bytes one rewrite rule compares (firmware `REWRITE_MATCH_MAX`).
 pub const MEDIUS_MAX_REWRITE_MATCH: usize = 16;
@@ -120,7 +120,7 @@ pub enum MediusButton {
     Side2 = 4,
 }
 
-/// A light on a keyboard; values are HID LED usages, the wire ids. Any other LED usage is its number, 6
+/// A light on a keyboard; values are HID LED usages, the wire ids. Any other light is its usage number, 6
 /// to 63.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,7 +373,7 @@ pub enum MediusPadEffectKind {
     Weapon = 2,
     /// Vibration from `start` to `end`, at `hz`.
     Vibration = 3,
-    /// Any other the game set; read `raw`. `medius_device_output` refuses it.
+    /// Any other effect the game set; read `raw`. `medius_device_output` refuses it.
     Other = 255,
 }
 
@@ -443,8 +443,8 @@ pub enum MediusDirection {
     Positive = 1,
     Negative = 2,
     /// Axis sign along the bearing (the injected direction), not a fixed axis sign. Inert while no
-    /// bearing is live. Axes only, and on a game pad stick axes, triggers and motion axes, whose bearing
-    /// is the sign of the value a move set.
+    /// bearing is live. Takes mouse axes, stick axes, triggers and motion axes. A pad control's bearing is
+    /// the sign of the value a move set.
     With = 3,
     /// Axis sign opposing the bearing (the injected direction), not a fixed axis sign. Inert while
     /// no bearing is live. Takes the same targets as `MEDIUS_DIRECTION_WITH`.
@@ -673,11 +673,11 @@ pub enum MediusLockTargetKind {
     PadMotion = 6,
     /// A game pad's motor; `id` is a `MEDIUS_PAD_MOTOR_*` value.
     PadMotor = 7,
-    /// A game pad's haptic actuator; `id` is a `MEDIUS_PAD_HAPTIC_*` value. Locks alone.
+    /// A game pad's haptic actuator; `id` is a `MEDIUS_PAD_HAPTIC_*` value. For locks only.
     PadHaptic = 8,
-    /// One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value. Transforms alone.
+    /// One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value. For transforms only.
     PadTouchAxis = 9,
-    /// A game pad's light; `id` is a `MEDIUS_PAD_LIGHT_*` value. Transforms alone, which take
+    /// A game pad's light; `id` is a `MEDIUS_PAD_LIGHT_*` value. For transforms only, which take
     /// `MEDIUS_PAD_LIGHT_MUTE` and `_GUIDE`.
     PadLight = 10,
 }
@@ -727,8 +727,8 @@ pub enum MediusClipSourceKind {
     /// One axis of a finger's position; `id` is a `MEDIUS_PAD_TOUCH_AXIS_*` value.
     PadTouchAxis = 4,
     /// What the game sends a pad; `id` is a `MEDIUS_PAD_OUTPUT_*` value. Its number is a motor's level, an
-    /// actuator's loudest sample, an effect's strength, a colour's brightest part, the player lights'
-    /// mask, the mute light's mode or the guide light's brightness.
+    /// actuator's loudest sample, an effect's strength, the brightest of a colour's red, green and blue, the
+    /// player lights' mask, the mute light's mode or the guide light's brightness.
     PadOutput = 5,
     /// A bus event; `id` is a `MEDIUS_BUS_EVENT_KIND_*` value.
     Bus = 6,
@@ -785,17 +785,19 @@ pub struct MediusClipSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusClipTrigger {
     pub on: MediusClipSource,
-    /// How far a number goes, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a usage
-    /// or a bus event.
+    /// The level a number goes past, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a
+    /// usage or a bus event.
     pub level: i32,
-    /// A `MEDIUS_EDGE_*` value. A bus event fires on either edge.
+    /// A `MEDIUS_EDGE_*` value. A bus event takes `MEDIUS_EDGE_PRESS` or `_RELEASE`, which do the same.
     pub edge: u8,
     /// A `MEDIUS_CLIP_ACTION_*` value.
     pub action: u8,
-    /// Hide the control from the game PC until it's back; 0 for a bus event.
+    /// Hide the control until it's released or comes back from the level. A pad output or a keyboard's light
+    /// is hidden from the real device, anything else from the game PC. It does nothing with
+    /// `MEDIUS_EDGE_RELEASE`; 0 for a bus event.
     pub consume: u8,
     /// Fire on the first of several native reports in a row that reach the level, instead of on each. For a
-    /// mouse axis alone.
+    /// mouse axis only.
     pub once_per_run: u8,
 }
 
@@ -861,7 +863,7 @@ pub struct MediusTriggerEffect {
     pub end: u8,
     /// 1 to 8.
     pub strength: u8,
-    /// 1 to 255, for a vibration alone.
+    /// 1 to 255, for a vibration only.
     pub hz: u8,
 }
 
@@ -1076,8 +1078,8 @@ pub struct MediusStats {
     pub host_rx_drops: u32,
     /// Relayed traffic and commands that went no further, never native input.
     pub relay_drops: u32,
-    /// Times the box released host-set session state, or a pad connected after it discarded a press, move
-    /// or output for want of one. 0 at boot; wraps, so compare for inequality.
+    /// Times the box released host-set session state. A pad connecting after the box discarded a press, move
+    /// or output for want of one counts too. 0 at boot; wraps, so compare for inequality.
     pub session: u16,
     /// Restarts of the host chip since the device chip booted.
     pub host_restarts: u16,
@@ -1159,7 +1161,7 @@ pub struct MediusClockEstimate {
 }
 
 /// Decoded `RESP(CATCH)`: the live subscription table in `entries[0..n]`, its drop counts, and the
-/// measured inter-chip clock estimate. A filter on a usage has its whole class in the table.
+/// measured inter-chip clock estimate. A filter on one usage is in the table as its whole class.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusCatchState {
@@ -1472,7 +1474,7 @@ pub struct MediusTransform {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MediusTransforms {
-    /// The table is full: a further entry was, or would be, refused.
+    /// The box refused an entry because its table was full; removing any entry clears this.
     pub table_full: u8,
     /// Valid entries in `entries`.
     pub n: u16,
@@ -1871,8 +1873,8 @@ pub struct MediusPadEffect {
     pub raw: [u8; MEDIUS_PAD_EFFECT_BYTES],
 }
 
-/// An output the game set on a game pad, ahead of a lock or a `medius_device_output` on it. A field
-/// `output` doesn't use reads 0.
+/// An output as the game set it on a game pad, before a lock, a transform or `medius_device_output`
+/// changes it. A field `output` doesn't use reads 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediusPadOutputEvent {

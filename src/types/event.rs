@@ -355,10 +355,10 @@ impl TrafficEvent {
 /// [`Instant`](std::time::Instant).
 ///
 /// A stream starts with the box's state (the starting state): a snapshot for each class it watches, with
-/// [`Direction::Both`], and the current sticks, triggers, fingers and outputs it watches. An output the
-/// game hasn't set gives nothing. For a class another stream already watches, the state is the class's last
-/// event, with that event's stamp. The state comes again after a reconnect or a session release, whose
-/// changes went unseen.
+/// [`Direction::Both`], and the current sticks, triggers, fingers and outputs it watches. A haptic
+/// actuator gives nothing, and neither does an output the game hasn't set. For a class another stream already
+/// watches, the state is the class's last event, with that event's stamp. After a reconnect or a session
+/// release the box sends the state again, since the stream missed what changed meanwhile.
 ///
 /// Idle polls are never reported: a device reporting at every poll interval produces events only when
 /// something subscribed changes. The exception is [`PadMotion`](Self::PadMotion), which arrives with every

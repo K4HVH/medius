@@ -8,7 +8,7 @@ use medius::Error;
 
 use crate::ctypes::MediusUpdateError;
 
-/// Result of a fallible `medius_*` call: `MEDIUS_OK` is 0, anything else a failure.
+/// Result of a fallible `medius_*` call: `MEDIUS_STATUS_OK` is 0, anything else a failure.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediusStatus {
@@ -31,7 +31,7 @@ pub enum MediusStatus {
     /// A non-zero `capture` on an input class, which carries no packet.
     ErrCaptureNotApplicable = 14,
     /// A traffic class, a keyboard's lights or what the game sends a pad, passed to
-    /// `medius_device_input_events`, which decodes input alone.
+    /// `medius_device_input_events`, which decodes only input.
     ErrNotAnInputFilter = 15,
     /// The everything filter passed to `medius_device_input_events`; it covers traffic too.
     ErrWildcardNotInput = 16,
@@ -56,7 +56,8 @@ pub enum MediusStatus {
     ErrRewritePayloadTooLarge = 25,
     /// A rewrite rule added to a table that already holds `MEDIUS_MAX_REWRITE_ENTRIES`.
     ErrRewriteTableFull = 26,
-    /// A transform with one control as both ends, a swap of two kinds, or a control a transform can't take.
+    /// A transform with one control as both ends, a swap of two different kinds of control, or a control a
+    /// transform can't take.
     ErrTransformOpFields = 27,
     /// A transform added to a table that already holds `MEDIUS_MAX_TRANSFORM_ENTRIES`.
     ErrTransformTableFull = 28,
@@ -82,7 +83,8 @@ pub enum MediusStatus {
     ErrTransferReplyIncomplete = 37,
     /// The control port is open in another process (Linux); `medius_last_error_message` names each holder.
     ErrPortBusy = 38,
-    /// A transform whose `level` or `amount` the pair needs and lacks, or has and doesn't use.
+    /// A transform with a `level` or `amount` of 0 where its pair needs one. A transform that sets one its
+    /// pair doesn't take gives this too.
     ErrTransformValue = 39,
     /// `MEDIUS_DIRECTION_NEGATIVE` on a trigger, motor or haptic actuator, whose value has no negative
     /// side.

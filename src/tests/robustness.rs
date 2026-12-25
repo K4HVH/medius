@@ -67,9 +67,7 @@ fn truncated_frame_does_not_panic_and_reader_recovers() {
     );
 }
 
-// Every box reply is bounded: past the bound the firmware appends what fits and replies anyway
-// (ctrl_locks_append, ctrl_catch_append, ctrl_clip_held_append, ctrl_clip_trig_append,
-// ctrl_usage_append, ctrl_pack_traffic_event, usbdev_box_name_copy, the DEVICE_INFO product copy).
+// Every box reply is bounded: past the bound the box appends what fits and replies anyway.
 // The mock's builders take lengths from public setters, so each truncates the same way. Unbounded,
 // the count byte would wrap past 255 or the payload outgrow a frame, and `encode` would fail the
 // caller's query.
@@ -87,7 +85,7 @@ fn many_usages(n: usize) -> Vec<Usage> {
 
 #[test]
 fn a_name_past_the_wire_cap_still_answers_and_reads_back_cut() {
-    // CTRL_NAME_MAX is 32, and 600 bytes is more than a frame carries.
+    // A name is 32 bytes at most, and 600 bytes is more than a frame carries.
     let mock = MockBox::new();
     mock.set_version(Version {
         proto_ver: crate::protocol::PROTO_VER,
@@ -103,7 +101,7 @@ fn a_name_past_the_wire_cap_still_answers_and_reads_back_cut() {
 
 #[test]
 fn a_product_past_the_wire_cap_still_answers_and_reads_back_cut() {
-    // CTRL_DEVICE_INFO_PRODUCT_MAX is 127.
+    // A product name is 127 bytes at most.
     let mock = MockBox::new().with_device_info(DeviceInfo {
         product: "p".repeat(600),
         ..DeviceInfo::default()
@@ -114,7 +112,7 @@ fn a_product_past_the_wire_cap_still_answers_and_reads_back_cut() {
 
 #[test]
 fn a_catch_table_past_the_wire_cap_still_answers() {
-    // CTRL_CATCH_MAXN is 32: the box's table cannot hold more, so its reply cannot name more.
+    // The box's table holds 32 filters, so its reply can't name more.
     let entries: Vec<CatchEntry> = (0..256u16)
         .map(|i| CatchEntry {
             filter: CatchFilter::traffic(crate::types::TrafficClass::HidIn, i),
@@ -143,7 +141,7 @@ fn a_catch_table_past_the_wire_cap_still_answers() {
 
 #[test]
 fn a_clip_status_past_the_wire_caps_still_answers() {
-    // CTRL_CLIP_HELD_MAX is 40 (= CTRL_USAGE_EVENT_MAX) and CLIP_TRIG_MAX is 32.
+    // A clip holds 40 usages at most, and CLIP_TRIG_MAX is 32.
     let triggers: Vec<ClipTrigger> = (0..256u16)
         .map(|i| ClipTrigger::new(MediaKey::new(0x200 + i), Edge::Press, ClipAction::Start))
         .collect();
@@ -212,7 +210,7 @@ fn a_clip_status_past_the_wire_caps_still_answers() {
 
 #[test]
 fn a_usage_snapshot_past_the_wire_cap_still_arrives() {
-    // CTRL_USAGE_EVENT_MAX is 40.
+    // A usage event lists 40 usages at most.
     let mock = MockBox::new();
     let device = Device::with_mock(mock.clone());
     let s = started(&device, [CatchFilter::everything()]);
@@ -237,7 +235,7 @@ fn a_usage_snapshot_past_the_wire_cap_still_arrives() {
 
 #[test]
 fn a_traffic_packet_past_the_wire_cap_still_arrives() {
-    // CTRL_TRAFFIC_DATA_MAX is 180; true_len still names the length before the cut.
+    // A traffic event carries 180 bytes at most; true_len still gives the length before the cut.
     let mock = MockBox::new();
     let device = Device::with_mock(mock.clone());
     let s = started(&device, [CatchFilter::everything()]);

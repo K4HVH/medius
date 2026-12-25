@@ -219,7 +219,7 @@ pub extern "C" fn medius_lock_target_pad_haptic(haptic: u8) -> MediusLockTarget 
     pad_target(MediusLockTargetKind::PadHaptic, haptic.into())
 }
 
-/// A [`MediusLockTarget`] for one axis of a finger's position, for transforms alone. `axis` takes a
+/// A [`MediusLockTarget`] for one axis of a finger's position, for transforms only. `axis` takes a
 /// `MEDIUS_PAD_TOUCH_AXIS_*` constant; an unnamed byte is carried through and refused by the call that takes
 /// the target.
 #[unsafe(no_mangle)]
@@ -227,7 +227,7 @@ pub extern "C" fn medius_lock_target_pad_touch_axis(axis: u8) -> MediusLockTarge
     pad_target(MediusLockTargetKind::PadTouchAxis, axis.into())
 }
 
-/// A [`MediusLockTarget`] for a game pad's light, for transforms alone. `light` takes
+/// A [`MediusLockTarget`] for a game pad's light, for transforms only. `light` takes
 /// `MEDIUS_PAD_LIGHT_MUTE` or `_GUIDE`; any other byte is carried through and refused by the call that takes
 /// the target.
 #[unsafe(no_mangle)]
@@ -430,14 +430,16 @@ pub extern "C" fn medius_transform_swap(
     transform(MediusTransformOp::Swap, a, b)
 }
 
-/// `transform` with the level a value source is past while the destination is down, or the counts of a mouse
-/// axis for each press. The sign picks the side: 16000 is 16000 and up, -16000 is -16000 and down.
+/// `transform` with its `level`. The destination is down while a value source is past it, or pressed once for
+/// each `level` counts of a mouse axis. The sign picks the side: 16000 is 16000 and up, -16000 is -16000 and
+/// down.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_transform_past(transform: MediusTransform, level: i32) -> MediusTransform {
     MediusTransform { level, ..transform }
 }
 
-/// `transform` with what a switch source gives while it's down, or for another source the factor in 65536ths.
+/// `transform` with its `amount`: what a switch source gives while it's down, or any other source's factor in
+/// 65536ths.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_transform_amount(
     transform: MediusTransform,

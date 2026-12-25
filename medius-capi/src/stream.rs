@@ -23,7 +23,7 @@ pub struct MediusLogStream {
 /// watches, its `direction` `MEDIUS_DIRECTION_BOTH`, and the current sticks, triggers, fingers and outputs
 /// it watches. An output the game hasn't set gives nothing. For a class another stream already watches, the
 /// state is the class's last event, with that event's stamp. The state comes again after a reconnect or a
-/// session release, whose changes went unseen.
+/// session release, because the stream misses what changes during one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_catch_events(
     dev: *mut MediusDevice,
@@ -232,11 +232,12 @@ pub struct MediusInputStream {
 
 /// Subscribe to decoded input edges for `filters[0..n]`, writing the handle to `*out`. What is held when the
 /// stream starts gives no press: a receive adds it to `medius_input_stream_held`, and its release is an
-/// event. A usage that went down or came up while the link was dropped is one event once it's back.
+/// event. A usage that went down or came up while the link was dropped gives one event once the link is back.
 ///
 /// Every filter must name an input class and cover both edges of a usage or both signs of an axis; build
-/// them with `medius_catch_filter_watch*` or `medius_catch_filter_all_input`. A traffic class, the
-/// everything filter, or a filter narrowed to one edge or sign is refused.
+/// them with `medius_catch_filter_watch*` or `medius_catch_filter_all_input`. A traffic class, a keyboard's
+/// lights, what the game sends a pad, the everything filter, or a filter narrowed to one edge or sign is
+/// refused.
 ///
 /// # Safety
 /// `filters` must point to `n` readable `MediusCatchFilter`; `dev` and `out` must be non-null.

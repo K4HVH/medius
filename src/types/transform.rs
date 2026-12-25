@@ -72,7 +72,7 @@ pub struct TransformKey {
 /// |---|---|---|---|
 /// | Switch | down while the source is | the amount while down | the amount in counts a second while down |
 /// | Value | down while past the level | source × factor | source × factor, in counts a second |
-/// | Motion | one press for each level's counts | counts a second × factor | source × factor |
+/// | Motion | one press each time its counts add up to the level | counts a second × factor | source × factor |
 ///
 /// ```
 /// # use medius::{Key, PadAxis, PadButton, PadMotor, Transform};
@@ -96,7 +96,8 @@ pub struct Transform {
 }
 
 impl Transform {
-    /// Transform from an explicit op, source and destination, with no level and a factor of 1.
+    /// Transform from an explicit op, source and destination, with no level, and a factor of 1 where the pair
+    /// takes an amount.
     pub fn new(
         op: TransformOp,
         source: impl Into<LockTarget>,
@@ -185,7 +186,7 @@ fn default_amount(source: LockTarget, dest: LockTarget) -> i32 {
 /// Decoded `RESP(TRANSFORMS)` (§4.18): the transform table as the commands that rebuild it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Transforms {
-    /// The table is full: a further entry was, or would be, refused.
+    /// The box refused an entry because the table was full. Removing any entry clears this.
     pub table_full: bool,
     /// One entry per installed transform. Each reads the native value, and what several give one control
     /// adds up, so their order doesn't matter.

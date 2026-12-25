@@ -313,7 +313,7 @@ impl DesiredState {
         });
     }
 
-    // An overwrite keeps its place, as the firmware's clip_ptrig_set does.
+    // An overwrite keeps its place, as it does on the box.
     pub(crate) fn clip_packet_bind(&mut self, trigger: &ClipPacketTrigger) {
         let key = clip_packet_key(trigger);
         match self

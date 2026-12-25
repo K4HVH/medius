@@ -126,7 +126,7 @@ class ClipBuilder(Handle):
         return self
 
     def move_stick(self, stick: PadStick, x: int, y: int) -> "ClipBuilder":
-        """A frame moving a stick, as `Device.move_stick` does. When the clip ends or stops, each
+        """A frame moving a stick, as `Device.move_stick_now` does. When the clip ends or stops, each
         control it moved goes back to what the `Device.move_*` calls last set."""
         stick = int(_enum(stick, PadStick, "stick"))
         x, y = _i32(x, "x"), _i32(y, "y")
@@ -134,26 +134,26 @@ class ClipBuilder(Handle):
         return self
 
     def move_trigger(self, trigger: PadTrigger, value: int) -> "ClipBuilder":
-        """A frame moving a trigger, as `Device.move_trigger` does; see `move_stick`."""
+        """A frame moving a trigger, as `Device.move_trigger_now` does; see `move_stick`."""
         trigger = int(_enum(trigger, PadTrigger, "trigger"))
         value = _i32(value, "value")
         check(self._call(_native.lib.medius_clip_builder_move_trigger, trigger, value))
         return self
 
     def move_gyro(self, x: int, y: int, z: int) -> "ClipBuilder":
-        """A frame moving the gyro, as `Device.move_gyro` does; see `move_stick`."""
+        """A frame moving the gyro, as `Device.move_gyro_now` does; see `move_stick`."""
         x, y, z = _i32(x, "x"), _i32(y, "y"), _i32(z, "z")
         check(self._call(_native.lib.medius_clip_builder_move_gyro, x, y, z))
         return self
 
     def move_accel(self, x: int, y: int, z: int) -> "ClipBuilder":
-        """A frame moving the accelerometer, as `Device.move_accel` does; see `move_stick`."""
+        """A frame moving the accelerometer, as `Device.move_accel_now` does; see `move_stick`."""
         x, y, z = _i32(x, "x"), _i32(y, "y"), _i32(z, "z")
         check(self._call(_native.lib.medius_clip_builder_move_accel, x, y, z))
         return self
 
     def move_finger(self, finger: PadTouch, x: int, y: int) -> "ClipBuilder":
-        """A frame moving an injected finger, as `Device.move_finger` does; see `move_stick`."""
+        """A frame moving an injected finger, as `Device.move_finger_now` does; see `move_stick`."""
         finger = int(_enum(finger, PadTouch, "finger"))
         x, y = _finger_at(x, y)
         check(self._call(_native.lib.medius_clip_builder_move_finger, finger, x, y))
@@ -244,9 +244,10 @@ class ClipHandle(Handle):
     session.
 
     A trigger runs a clip verb on the box with no host round trip. There are two kinds. A
-    `ClipTrigger` (`bind`) fires on a native control, what the game sends a pad, or a bus event;
-    `Device.query_clip_triggers` reads them back. A `ClipPacketTrigger` (`bind_packet`) fires on a
-    packet crossing a traffic surface; `query_config` reads them back. `clear_triggers` removes both.
+    `ClipTrigger` (`bind`) fires on a native control, what the game sends a pad, a keyboard's light or
+    a bus event; `Device.query_clip_triggers` reads them back. A `ClipPacketTrigger` (`bind_packet`)
+    fires on a packet crossing a traffic surface; `query_config` reads them back. `clear_triggers`
+    removes both.
     """
 
     _free = "medius_clip_free"
@@ -297,8 +298,8 @@ class ClipHandle(Handle):
         check(self._call(_native.lib.medius_clip_bind, clip_trigger_to_c(trigger)))
 
     def unbind(self, on: Union[ClipSource, Usage], edge: Edge, level: int = 0):
-        """Remove the trigger on `on`'s `edge`; for a number, on both sides of 0, or with `level`, only
-        the one on its side. `on` is anything `ClipTrigger` takes."""
+        """Remove the trigger on `on`'s `edge`; for a number, on both sides of 0. With a `level`, remove
+        only the one on that side of 0. `on` is anything `ClipTrigger` takes."""
         on, edge = _as_clip_source(on)._c, int(_enum(edge, Edge, "edge"))
         if level:
             level = _i32(level, "level")

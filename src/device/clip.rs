@@ -41,16 +41,16 @@ fn validate_trigger_key(on: ClipSource, edge: Edge) -> Result<()> {
         ClipSource::Usage(u) if u.id == CLIP_COND_ANY_ID => Ok(()),
         ClipSource::Usage(u) => validate_table_usage(u),
         ClipSource::Axis(_) if edge != Edge::Press => {
-            refuse_trigger("on a mouse axis takes Edge::Press alone")
+            refuse_trigger("on a mouse axis takes only Edge::Press")
         }
-        _ if edge == Edge::Both => refuse_trigger("takes Edge::Both on a usage alone"),
+        _ if edge == Edge::Both => refuse_trigger("takes Edge::Both only on a usage"),
         _ => Ok(()),
     }
 }
 
 fn validate_trigger_level(on: ClipSource, level: i32) -> Result<()> {
     match (on.has_level(), level) {
-        (true, 0) => refuse_trigger("on a number needs a level, whose sign is the side it's on"),
+        (true, 0) => refuse_trigger("on a control with a number needs a level other than 0"),
         (false, 1..) | (false, ..=-1) => refuse_trigger("on a usage or a bus event takes no level"),
         _ => Ok(()),
     }
@@ -65,7 +65,7 @@ fn validate_trigger(t: &ClipTrigger) -> Result<()> {
         return refuse_trigger("can't hide a bus event");
     }
     if t.once_per_run && !matches!(t.on, ClipSource::Axis(_)) {
-        return refuse_trigger("takes once_per_run on a mouse axis alone");
+        return refuse_trigger("takes once_per_run only on a mouse axis");
     }
     Ok(())
 }
@@ -234,7 +234,7 @@ pub(crate) fn bind_packet_payload(t: &ClipPacketTrigger) -> Vec<u8> {
     )
 }
 
-// Checks the key as the box does on a bind and a removal (clip_ptrig_set in clip_ptrig.h).
+// Checks the key as the box does on a bind and a removal.
 pub(crate) fn validate_packet_key(t: &ClipPacketTrigger) -> Result<()> {
     let refuse = |reason| Err(Error::ClipPacketTrigger { reason });
     if !ClipPacketTrigger::is_surface(t.class) {
@@ -317,7 +317,7 @@ impl Device {
     }
 
     /// `QUERY(CLIP_TRIGGERS)`: the triggers on controls and bus events the box holds, in the order they were
-    /// bound (§4.20). The box runs those one report fires in that order.
+    /// bound (§4.20). When one report fires several, the box runs them in that order.
     pub fn query_clip_triggers(&self) -> Result<Vec<ClipTrigger>> {
         let payload = self.link.query(Q_CLIP_TRIGGERS)?;
         match parse_resp(&payload) {

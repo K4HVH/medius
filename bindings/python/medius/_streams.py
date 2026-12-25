@@ -112,8 +112,8 @@ class InputStream(_Stream):
 
     The box sends held-usage snapshots; this diffs them into edges. What is held when the stream starts
     gives no press: a receive adds it to `held`, and its release is an event. A usage that went down or
-    came up while the link was dropped is one event once it's back. Iterate it to consume events until a
-    reset or a close. A dropped link leaves it open.
+    came up while the link was dropped gives one event once the link is back. Iterate it to consume
+    events until a reset or a close. A dropped link leaves it open.
     """
 
     _free = "medius_input_stream_free"

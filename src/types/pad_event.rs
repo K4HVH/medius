@@ -103,7 +103,7 @@ pub struct PadTouchEvent {
 /// Game pad output catch event, a `PAD_EVENT` frame (§4.19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PadOutputEvent {
-    /// When the game's write arrived, in that chip's microseconds.
+    /// When the game's write arrived, or the box sent the starting state, in the device chip's microseconds.
     pub ts_us: u32,
     /// Always [`ClockDomain::DeviceChip`].
     pub clock: ClockDomain,

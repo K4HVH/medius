@@ -72,7 +72,7 @@ impl TriggerEffect {
         }
     }
 
-    // The box refuses the whole frame for a value outside these (ctrl_effect_ok in ctrl_proto.h).
+    // The box refuses the whole frame for a value outside these.
     fn check(self) -> Result<()> {
         let zones_ok = match self.kind {
             PadEffectKind::Off => return Ok(()),

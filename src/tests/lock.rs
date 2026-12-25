@@ -699,7 +699,7 @@ fn a_reset_clears_the_lock_table() {
     assert_eq!(dev.query_locks().unwrap().entries().len(), 0);
 }
 
-// Pins the flag to the firmware's CTRL_RST_F_NVS. A wrong value loses the release too: the box
+// Pins the flag that erases stored settings. A wrong value loses the release too: the box
 // refuses a whole RESET with an undefined bit.
 #[cfg(feature = "mock")]
 #[test]
@@ -802,8 +802,8 @@ fn a_lock_that_never_reached_the_wire_is_not_held() {
     assert!(dev.link.desired().lock().held_locks().is_empty());
 }
 
-// The box keeps granular media locks in INPUT_MEDIA_MAX (= CTRL_CONS_EVENT_MAX = 8) slots, and
-// `media_set` takes the first free one.
+// The box keeps granular media locks in 8 slots, and `media_set` takes the
+// first free one.
 #[cfg(feature = "mock")]
 fn media_ids(l: &Locks) -> Vec<u16> {
     l.entries()
@@ -854,8 +854,8 @@ fn a_released_media_slot_is_refilled_before_the_end() {
 #[cfg(feature = "mock")]
 #[test]
 fn a_locks_reply_past_the_entry_cap_still_answers() {
-    // Locks::from_entries and MockBox::set_locks are unbounded, but the box appends at most
-    // CTRL_RESP_LOCKS_MAXN entries and always replies (ctrl_locks_append).
+    // Locks::from_entries and MockBox::set_locks are unbounded, but the box caps its entries and
+    // always replies.
     use crate::types::{LockEntry, MediaKey};
     let mock = crate::MockBox::new();
     let entries: Vec<LockEntry> = (0..256u16)
