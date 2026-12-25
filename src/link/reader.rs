@@ -77,15 +77,18 @@ fn reader_loop(
             seen_generation = generation;
         }
         let current = transport.current();
+        let route = |frame| {
+            route_frame(
+                frame, pending, logs_tx, logs_rx, updates_tx, events, counters, restart, transport,
+            );
+        };
         match current.read(&mut buf) {
-            Ok(0) => {}
             Ok(n) => {
-                decoder.feed(&buf[..n], |frame| {
-                    route_frame(
-                        frame, pending, logs_tx, logs_rx, updates_tx, events, counters, restart,
-                        transport,
-                    );
-                });
+                if n == 0 {
+                    decoder.idle(route);
+                } else {
+                    decoder.feed(&buf[..n], route);
+                }
                 counters.set_crc_drops(decoder.crc_error_count());
             }
             Err(_) => {

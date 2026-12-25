@@ -46,25 +46,35 @@ fn bad_crc_frame_is_dropped_and_counted() {
     );
 }
 
+// The head of a LOG frame whose LEN says `len`, with 5 bytes of its payload and nothing after.
+fn cut_log(len: u8) -> [u8; 10] {
+    [0xA5, 0x08, 0x00, len, 0x00, 0x02, b'c', b'u', b't', b' ']
+}
+
 #[test]
-fn truncated_frame_does_not_panic_and_reader_recovers() {
-    let mock = MockBox::new();
-    let device = Device::with_mock(mock.clone());
-    let rx = device.logs();
+fn every_frame_behind_a_cut_one_is_read() {
+    // LEN 20 is covered by the frames behind the cut one; LEN 200 never is.
+    for len in [20, 200] {
+        let mock = MockBox::new();
+        let device = Device::with_mock(mock.clone());
+        let rx = device.logs();
+        let before = device.counters().crc_drops;
 
-    mock.push_raw(&[0xA5, 0x06, 0x00]);
-    for i in 0..4u8 {
-        mock.push_log(LogLevel::Info, &format!("m{i}"));
-    }
+        mock.push_raw(&cut_log(len));
+        for i in 0..4u8 {
+            mock.push_log(LogLevel::Info, &format!("m{i}"));
+        }
 
-    let mut got = Vec::new();
-    while let Some(line) = rx.recv_timeout(Duration::from_millis(300)) {
-        got.push(line.text);
+        let got: Vec<_> = (0..4)
+            .filter_map(|_| rx.recv_timeout(Duration::from_secs(1)))
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(got, ["m0", "m1", "m2", "m3"], "LEN {len}");
+        assert!(
+            wait_until(|| device.counters().crc_drops == before + 1),
+            "LEN {len}: the cut frame counts once"
+        );
     }
-    assert!(
-        !got.is_empty(),
-        "reader must recover after a truncated frame, got {got:?}"
-    );
 }
 
 // Every box reply is bounded: past the bound the box appends what fits and replies anyway.

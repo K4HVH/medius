@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 use crate::error::{Error, Result};
 use crate::protocol::command::{inject_payload, lock_payload, rewrite_payload};
 use crate::protocol::opcode::{MV_F_NOW, Q_CAPS, Q_CLIP, Q_CLIP_TRIGGERS, Q_STATS, Q_VERSION};
-use crate::protocol::{FrameDecoder, FrameType, PROTO_VER, Resp, encode, parse_resp};
+use crate::protocol::{DecodedFrame, FrameDecoder, FrameType, PROTO_VER, Resp, encode, parse_resp};
 use crate::transport::Transport;
 use crate::types::{ClipSettings, ClipStatus, ClipTrigger, Version};
 
@@ -85,17 +85,18 @@ fn probe_seeing_hello<T>(
             }
             last_query = Some(Instant::now());
         }
+        let on_frame = |f: DecodedFrame| {
+            if f.ty != FrameType::Resp {
+                return;
+            }
+            hello |= f.seq == HELLO_SEQ && f.payload.first() == Some(&Q_VERSION);
+            if found.is_none() && f.payload.first() == Some(&what) {
+                found = Some(read(&f.payload));
+            }
+        };
         match transport.read(&mut rx) {
-            Ok(0) => {}
-            Ok(n) => decoder.feed(&rx[..n], |f| {
-                if f.ty != FrameType::Resp {
-                    return;
-                }
-                hello |= f.seq == HELLO_SEQ && f.payload.first() == Some(&Q_VERSION);
-                if found.is_none() && f.payload.first() == Some(&what) {
-                    found = Some(read(&f.payload));
-                }
-            }),
+            Ok(0) => decoder.idle(on_frame),
+            Ok(n) => decoder.feed(&rx[..n], on_frame),
             Err(_) => break,
         }
     }
