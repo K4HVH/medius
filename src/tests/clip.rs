@@ -14,7 +14,7 @@ use crate::types::{
     Setup, Usage,
 };
 
-// The whole stream as one piece, the way the firmware's ring holds it.
+// The whole stream as one piece, the way the box's ring holds it.
 fn bytes(b: &ClipBuilder) -> Vec<u8> {
     encode_chunks(b, usize::MAX).unwrap().concat()
 }
@@ -219,16 +219,16 @@ fn clip_command_payload_bytes() {
     assert_eq!(clip_op_payload(CLIP_OP_STOP), [1]);
     assert_eq!(clip_op_payload(CLIP_OP_CLEAR), [6]);
     assert_eq!(clip_op_payload(CLIP_OP_FINALIZE), [7]);
-    assert_eq!(clip_set_payload(CLIP_SET_LOOP, 1), [1, 1]);
-    assert_eq!(clip_set_payload(CLIP_SET_RIDE, 1), [3, 1]);
-    // CLIP_TRIGGER: [class][id u16 LE][edge][action][flags]
+    assert_eq!(clip_set_payload(CLIP_SET_LOOP, 1), [1, 1, 0]);
+    assert_eq!(clip_set_payload(CLIP_SET_RIDE, 1), [3, 1, 0]);
+    // CLIP_TRIGGER: [class][id u16 LE][edge][action][flags], with a level only for a number
     let flags = CLIP_TRIG_F_PRESENT | CLIP_TRIG_F_CONSUME;
     assert_eq!(
-        clip_trigger_payload(1, 0x3A, 1, 0, flags),
+        clip_trigger_payload(1, 0x3A, 1, 0, flags, None),
         [1, 0x3A, 0x00, 1, 0, 3]
     );
     assert_eq!(
-        clip_trigger_payload(0xFF, 0xFFFF, 0, 0, 0),
+        clip_trigger_payload(0xFF, 0xFFFF, 0, 0, 0, None),
         [0xFF, 0xFF, 0xFF, 0, 0, 0]
     );
 }
@@ -249,10 +249,8 @@ fn decode_clip_status_and_settings_from_one_frame() {
         0x02, // held_n
         0x00, 0x04, 0x00, // Button::SIDE2
         0x01, 0xE1, 0x00, // Key 0xE1
-        0x05, // autolock Aim|Buttons
+        0x05, 0x04, // autolock Aim|Buttons|KeyLights
         0x0E, // flags retain|finalized|ride
-        0x01, // n_trig
-        0x01, 0x3A, 0x00, 0x01, 0x00, 0x01, // KEY 0x3A Press Start consume
         0x00, // n_pkt
     ];
     let Some(Resp::Clip(s)) = parse_resp(&p) else {
@@ -279,14 +277,11 @@ fn decode_clip_status_and_settings_from_one_frame() {
     assert_eq!(
         cfg,
         ClipSettings {
-            autolock: vec![Blanket::Aim, Blanket::Buttons],
+            autolock: vec![Blanket::Aim, Blanket::Buttons, Blanket::KeyLights],
             loop_: false,
             retain: true,
             finalized: true,
             ride: true,
-            triggers: vec![
-                ClipTrigger::new(Key::new(0x3A), Edge::Press, ClipAction::Start).consume()
-            ],
             packet_triggers: vec![],
         }
     );
@@ -366,7 +361,12 @@ fn clip_command_frames_carry_the_right_bytes() {
     };
     assert_eq!(
         by(FrameType::ClipSet),
-        vec![vec![2, 1], vec![0, 0x05], vec![1, 1], vec![3, 1]]
+        vec![
+            vec![2, 1, 0],
+            vec![0, 0x05, 0],
+            vec![1, 1, 0],
+            vec![3, 1, 0]
+        ]
     );
     assert_eq!(
         by(FrameType::ClipCtrl),
@@ -519,10 +519,6 @@ fn clip_status_and_config_roundtrip_through_the_mock() {
         retain: true,
         finalized: false,
         ride: true,
-        triggers: vec![
-            ClipTrigger::new(Button::RIGHT, Edge::Both, ClipAction::Toggle),
-            ClipTrigger::new(Key::new(0x3A), Edge::Release, ClipAction::Stop).consume(),
-        ],
         packet_triggers: vec![
             ClipPacketTriggerEntry {
                 trigger: ClipPacketTrigger::new(
@@ -632,24 +628,97 @@ fn a_clip_reply_of_another_shape_is_refused() {
 
     let mut long = good.clone();
     long.push(0);
-    // The config section ending at its input triggers, with no packet trigger count after them.
+    // The config section ending at its flags, with no packet trigger count after them.
     let mut short = good.clone();
     short.pop();
-    // A shorter prefix carrying two triggers: 25 + 3 + 12 bytes.
+    // A shorter prefix.
     let mut older = vec![0u8; 25];
     older[0] = 10;
-    older.extend_from_slice(&[0, 0, 2]);
-    older.extend_from_slice(&[0, 3, 0, 1, 0, 0, 1, 4, 0, 1, 0, 0]);
-    // A trigger count larger than the box's set holds.
-    let mut many = vec![0u8; 31];
-    many[0] = 10;
-    many.extend_from_slice(&[0, 0, 9]);
-    many.extend_from_slice(&[0u8; 54]);
-    many.push(0);
-    for bad in [long, short, older, many] {
+    older.extend_from_slice(&[0, 0, 0, 0]);
+    for bad in [long, short, older] {
         assert!(ClipStatus::from_payload(&bad).is_none(), "{bad:02X?}");
         assert!(ClipSettings::from_payload(&bad).is_none(), "{bad:02X?}");
     }
+}
+
+#[cfg(feature = "mock")]
+#[test]
+fn a_trigger_on_a_number_is_one_entry_a_side() {
+    use crate::{Device, MockBox, PadAxis};
+
+    let device = Device::with_mock(MockBox::new());
+    let clip = device.clip();
+    let on = |level| ClipTrigger::new(PadAxis::LeftX, Edge::Press, ClipAction::Start).past(level);
+    clip.bind(on(-100)).unwrap();
+    clip.bind(on(100)).unwrap();
+    clip.bind(on(200)).unwrap();
+    assert_eq!(
+        device.query_clip_triggers().unwrap(),
+        [on(-100), on(200)],
+        "the level's sign is part of the key and its size isn't"
+    );
+    clip.unbind_past(PadAxis::LeftX, Edge::Press, -1).unwrap();
+    assert_eq!(device.query_clip_triggers().unwrap(), [on(200)]);
+    clip.bind(on(-100)).unwrap();
+    clip.unbind(PadAxis::LeftX, Edge::Press).unwrap();
+    assert_eq!(device.query_clip_triggers().unwrap(), []);
+    assert!(device.link.desired().lock().is_idle());
+}
+
+// Motion and a bus event have one edge, so any edge names the same trigger.
+#[cfg(feature = "mock")]
+#[test]
+fn any_edge_names_a_trigger_on_motion_or_the_bus() {
+    use crate::{Axis, BusEventKind, ClipSource, Device, MockBox};
+
+    let device = Device::with_mock(MockBox::new());
+    let clip = device.clip();
+    for (on, level) in [
+        (ClipSource::from(Axis::Wheel), 3),
+        (BusEventKind::Resume.into(), 0),
+    ] {
+        let at = |edge| ClipTrigger::new(on, edge, ClipAction::Toggle).past(level);
+        for (set, removed) in [
+            (Edge::Both, Edge::Release),
+            (Edge::Release, Edge::Press),
+            (Edge::Press, Edge::Both),
+        ] {
+            clip.bind(at(set)).unwrap();
+            assert_eq!(device.query_clip_triggers().unwrap(), [at(Edge::Press)]);
+            clip.unbind(on, removed).unwrap();
+            assert_eq!(device.query_clip_triggers().unwrap(), []);
+            assert!(device.link.desired().lock().is_idle());
+        }
+    }
+}
+
+// A wildcard class and an entry with no name here are left out; a list of another length is refused.
+#[test]
+fn a_clip_trigger_list_skips_what_it_cannot_name() {
+    let row = |class: u8, id: u16, edge: u8| {
+        let id = id.to_le_bytes();
+        [class, id[0], id[1], edge, 1, 0, 0, 0, 0, 0]
+    };
+    let mut p = vec![17, 5];
+    for r in [
+        row(0xFF, 0xFFFF, 1),
+        row(1, 4, 1),
+        row(3, 9, 1),
+        row(1, 4, 3),
+        row(2, 0xFFFF, 0),
+    ] {
+        p.extend_from_slice(&r);
+    }
+    let any_media = Usage::new(crate::Class::Media, 0xFFFF);
+    assert_eq!(
+        ClipTrigger::decode_list(&p).unwrap(),
+        [
+            ClipTrigger::new(Key::A, Edge::Press, ClipAction::Stop),
+            ClipTrigger::new(any_media, Edge::Both, ClipAction::Stop),
+        ]
+    );
+    p.push(0);
+    assert_eq!(ClipTrigger::decode_list(&p), None);
 }
 
 mod packet_trigger {
@@ -659,7 +728,7 @@ mod packet_trigger {
     use crate::protocol::opcode::{CLIP_PKT_TRIG_MAX, CLIP_TRIG_F_PRESENT};
     use crate::types::{
         Button, ClipAction, ClipPacketTrigger, ClipPacketTriggerEntry, ClipSettings, ClipStatus,
-        ClipTrigger, Direction, Edge, Key, TrafficClass, Usage,
+        Direction, Key, TrafficClass, Usage,
     };
 
     const M: [u8; 2] = [0x07, 0x20];
@@ -679,14 +748,13 @@ mod packet_trigger {
             .matching(M, K)
     }
 
-    // RESP(CLIP) holding two usages and one input trigger, then `entries` as its packet trigger list.
+    // RESP(CLIP) holding two usages, then `entries` as its packet trigger list.
     fn reply(entries: &[Vec<u8>]) -> Vec<u8> {
         let mut p = vec![0u8; 31];
         p[0] = 10;
         p[30] = 2;
         p.extend_from_slice(&[0x00, 0x04, 0x00, 0x01, 0xE1, 0x00]); // Button::SIDE2, Key 0xE1
-        p.extend_from_slice(&[0x05, 0x02, 0x01]); // autolock Aim|Buttons, retain, one input trigger
-        p.extend_from_slice(&[0x01, 0x3A, 0x00, 0x01, 0x00, 0x01]); // KEY 0x3A Press Start consume
+        p.extend_from_slice(&[0x05, 0x00, 0x02]); // autolock Aim|Buttons, retain
         p.push(entries.len() as u8);
         for e in entries {
             p.extend_from_slice(e);
@@ -803,10 +871,6 @@ mod packet_trigger {
             let cfg = ClipSettings::from_payload(&p).unwrap();
             assert_eq!(cfg.packet_triggers, want, "{n} packet triggers");
             // What sits ahead of the list reads the same whatever follows it.
-            assert_eq!(
-                cfg.triggers,
-                vec![ClipTrigger::new(Key::new(0x3A), Edge::Press, ClipAction::Start).consume()]
-            );
             assert!(cfg.retain && !cfg.loop_);
             let status = ClipStatus::from_payload(&p).unwrap();
             assert_eq!(
@@ -1087,7 +1151,7 @@ mod packet_trigger {
     mod on_a_mock {
         use super::*;
         use crate::protocol::FrameType;
-        use crate::{Device, MockBox};
+        use crate::{ClipTrigger, Device, Edge, MockBox};
 
         fn sent(mock: &MockBox) -> Vec<Vec<u8>> {
             mock.recorded_frames()
@@ -1726,8 +1790,7 @@ mod packet_trigger {
             assert_eq!(read[7].trigger, wide(8, ClipAction::Start));
         }
 
-        // pkt_match_score's order, case for case with test_clip_ptrig.c, on a class that carries both
-        // flows.
+        // The box's order of precedence, on a class that carries both flows.
         #[test]
         fn the_most_specific_trigger_wins_a_packet() {
             let mock = MockBox::new();
@@ -1819,7 +1882,7 @@ mod packet_trigger {
             assert_eq!(hits, vec![1, 0]);
         }
 
-        // once_per_run, case for case with test_clip_ptrig.c: the selector keeps another report ID
+        // once_per_run: the selector keeps another report ID
         // on the same interface out of the run.
         #[test]
         fn a_run_fires_once_and_its_selector_picks_the_stream() {
@@ -1961,15 +2024,21 @@ mod packet_trigger {
             let input = ClipTrigger::new(Button::SIDE1, Edge::Press, ClipAction::Start);
             let scripted = ClipSettings {
                 retain: true,
-                triggers: vec![input],
                 ..ClipSettings::default()
             };
-            let mock = MockBox::new().with_clip_settings(scripted.clone());
+            let mock = MockBox::new()
+                .with_clip_settings(scripted.clone())
+                .with_clip_triggers(vec![input]);
             let device = Device::with_mock(mock.clone());
             let clip = device.clip();
             clip.bind_packet(&held()).unwrap();
-            let cfg = clip.query_config().unwrap();
-            assert_eq!((cfg.triggers.len(), cfg.packet_triggers.len()), (1, 1));
+            let held_both = || {
+                (
+                    device.query_clip_triggers().unwrap(),
+                    triggers(&device).len(),
+                )
+            };
+            assert_eq!(held_both(), (vec![input], 1));
 
             // A binding frame that is near the sentinel is a binding frame.
             for near in [
@@ -1980,20 +2049,20 @@ mod packet_trigger {
             ] {
                 device.link.send(FrameType::ClipTrigger, &near).unwrap();
             }
-            let cfg = clip.query_config().unwrap();
-            assert_eq!((cfg.triggers.len(), cfg.packet_triggers.len()), (1, 1));
+            assert_eq!(held_both(), (vec![input], 1));
 
             clip.clear_triggers().unwrap();
-            let cfg = clip.query_config().unwrap();
-            assert!(cfg.triggers.is_empty() && cfg.packet_triggers.is_empty());
+            assert_eq!(held_both(), (vec![], 0));
             assert!(
-                cfg.retain,
+                clip.query_config().unwrap().retain,
                 "the sentinel clears the triggers and leaves the settings"
             );
 
             mock.set_clip_settings(scripted);
+            mock.set_clip_triggers(vec![input]);
             clip.bind_packet(&held()).unwrap();
             device.reset().unwrap();
+            assert_eq!(held_both(), (vec![], 0));
             assert_eq!(clip.query_config().unwrap(), ClipSettings::default());
         }
     }

@@ -1,5 +1,7 @@
 //! Frame encoding and a streaming decoder, the wire packet codec.
 
+use std::time::{Duration, Instant};
+
 use super::crc::crc16_ccitt;
 use super::opcode::{FrameType, MAX_PAYLOAD, SOF};
 
@@ -59,130 +61,104 @@ pub fn encode(ty: FrameType, seq: u8, payload: &[u8]) -> Result<Vec<u8>, FrameEr
     Ok(frame)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
-    Sof,
-    Type,
-    Seq,
-    LenLo,
-    LenHi,
-    Payload,
-    CrcLo,
-    CrcHi,
-}
+/// The bytes of one frame follow each other, so a pause this long inside one means its end was lost.
+const CUT_AFTER: Duration = Duration::from_millis(50);
+
+/// Bytes of a frame around its payload: SOF, type, SEQ and length before it, the CRC after.
+const HEADER: usize = 5;
+const CRC: usize = 2;
 
 /// A streaming frame decoder that invokes a callback per valid, CRC-checked, known-opcode frame.
-#[derive(Debug)]
+///
+/// A port can open partway through a frame, and bytes can be lost, so a damaged frame's length may
+/// cover the frames behind it. Those are read again from the byte after the damaged frame's SOF.
+#[derive(Debug, Default)]
 pub struct FrameDecoder {
-    state: State,
-    ty: u8,
-    seq: u8,
-    len: usize,
+    // Bytes not yet read into a frame, from an SOF on.
     buf: Vec<u8>,
-    crc_rx: u16,
+    // How far into `buf` the last damaged frame's length reaches: a false SOF in there isn't counted.
+    damaged: usize,
+    last_byte: Option<Instant>,
     crc_error_count: u64,
-}
-
-impl Default for FrameDecoder {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl FrameDecoder {
     /// Decoder in the idle (scanning-for-SOF) state.
     pub fn new() -> Self {
-        FrameDecoder {
-            state: State::Sof,
-            ty: 0,
-            seq: 0,
-            len: 0,
-            buf: Vec::new(),
-            crc_rx: 0,
-            crc_error_count: 0,
-        }
+        Self::default()
     }
 
-    /// Frames dropped for a failed CRC.
+    /// Frames dropped as damaged: a failed CRC, or an end that never came.
     pub fn crc_error_count(&self) -> u64 {
         self.crc_error_count
     }
 
     /// Feed `data`, invoking `on_frame` once per valid, known-opcode frame.
     pub fn feed(&mut self, data: &[u8], mut on_frame: impl FnMut(DecodedFrame)) {
-        for &b in data {
-            self.feed_byte(b, &mut on_frame);
-        }
-    }
-
-    fn feed_byte(&mut self, b: u8, on_frame: &mut impl FnMut(DecodedFrame)) {
-        match self.state {
-            State::Sof => {
-                if b == SOF {
-                    self.state = State::Type;
-                }
-            }
-            State::Type => {
-                self.ty = b;
-                self.state = State::Seq;
-            }
-            State::Seq => {
-                self.seq = b;
-                self.state = State::LenLo;
-            }
-            State::LenLo => {
-                self.len = b as usize;
-                self.state = State::LenHi;
-            }
-            State::LenHi => {
-                self.len |= (b as usize) << 8;
-                self.buf.clear();
-                if self.len > MAX_PAYLOAD {
-                    self.state = State::Sof;
-                } else if self.len == 0 {
-                    self.state = State::CrcLo;
-                } else {
-                    self.state = State::Payload;
-                }
-            }
-            State::Payload => {
-                self.buf.push(b);
-                if self.buf.len() >= self.len {
-                    self.state = State::CrcLo;
-                }
-            }
-            State::CrcLo => {
-                self.crc_rx = b as u16;
-                self.state = State::CrcHi;
-            }
-            State::CrcHi => {
-                self.crc_rx |= (b as u16) << 8;
-                self.finish_frame(on_frame);
-                self.state = State::Sof;
-            }
-        }
-    }
-
-    fn finish_frame(&mut self, on_frame: &mut impl FnMut(DecodedFrame)) {
-        let len = self.buf.len() as u16;
-        let mut crc_input = Vec::with_capacity(4 + self.buf.len());
-        crc_input.push(self.ty);
-        crc_input.push(self.seq);
-        crc_input.push((len & 0xFF) as u8);
-        crc_input.push((len >> 8) as u8);
-        crc_input.extend_from_slice(&self.buf);
-
-        if crc16_ccitt(&crc_input) != self.crc_rx {
-            self.crc_error_count += 1;
+        if data.is_empty() {
             return;
         }
+        self.last_byte = Some(Instant::now());
+        self.buf.extend_from_slice(data);
+        self.scan(&mut on_frame);
+    }
 
-        if let Ok(ty) = FrameType::try_from(self.ty) {
-            on_frame(DecodedFrame {
-                ty,
-                seq: self.seq,
-                payload: core::mem::take(&mut self.buf),
-            });
+    /// Call when a read returned nothing: drops a frame whose end was lost, and reads what followed it.
+    pub fn idle(&mut self, mut on_frame: impl FnMut(DecodedFrame)) {
+        if self.last_byte.is_none_or(|t| t.elapsed() < CUT_AFTER) {
+            return;
         }
+        while !self.buf.is_empty() {
+            self.drop_damaged(0, self.buf.len());
+            self.buf.remove(0);
+            self.damaged -= 1;
+            self.scan(&mut on_frame);
+        }
+    }
+
+    fn scan(&mut self, on_frame: &mut impl FnMut(DecodedFrame)) {
+        let mut at = 0;
+        loop {
+            let Some(skip) = self.buf[at..].iter().position(|&b| b == SOF) else {
+                at = self.buf.len();
+                break;
+            };
+            at += skip;
+            let rest = &self.buf[at..];
+            if rest.len() < HEADER {
+                break;
+            }
+            let len = usize::from(u16::from_le_bytes([rest[3], rest[4]]));
+            if len > MAX_PAYLOAD {
+                at += 1;
+                continue;
+            }
+            let (body, total) = (HEADER + len, HEADER + len + CRC);
+            if rest.len() < total {
+                break;
+            }
+            if crc16_ccitt(&rest[1..body]) != u16::from_le_bytes([rest[body], rest[body + 1]]) {
+                self.drop_damaged(at, at + total);
+                at += 1;
+                continue;
+            }
+            if let Ok(ty) = FrameType::try_from(rest[1]) {
+                on_frame(DecodedFrame {
+                    ty,
+                    seq: rest[2],
+                    payload: rest[HEADER..body].to_vec(),
+                });
+            }
+            at += total;
+        }
+        self.buf.drain(..at);
+        self.damaged = self.damaged.saturating_sub(at);
+    }
+
+    fn drop_damaged(&mut self, start: usize, end: usize) {
+        if start >= self.damaged {
+            self.crc_error_count += 1;
+        }
+        self.damaged = self.damaged.max(end);
     }
 }

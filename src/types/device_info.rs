@@ -4,19 +4,23 @@ use core::fmt;
 
 use crate::protocol::opcode::{DI_HAS_BOS, DI_HAS_SERIAL};
 
-/// Cloned device's primary kind, from its HID report descriptors and Boot declarations (§4.3).
+/// Cloned device's primary kind, from its descriptors (§4.3).
 ///
-/// A device with both kinds reads keyboard if it has a full key bitmap (unless it declares Boot for
-/// both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no full key bitmap
-/// and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard), kept per device.
+/// A device with a mouse and a keyboard reads keyboard if it has a full key bitmap (unless it
+/// declares Boot for both) or declares Boot for its keyboard only. Otherwise it reads mouse. With no
+/// full key bitmap and no Boot mouse, its first use settles it (motion: mouse; typing: keyboard),
+/// kept per device. A mouse or keyboard that also presents a controller keeps its kind;
+/// [`Caps::has_pad`](crate::Caps::has_pad) finds the controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DeviceKind {
-    /// Neither a mouse nor a keyboard (e.g. a vendor-class pad with no HID interface), or nothing
-    /// cloned yet; [`DeviceInfo::is_cloned`] tells the two apart.
+    /// Not a mouse, keyboard or controller, or nothing cloned yet; [`DeviceInfo::is_cloned`] tells the
+    /// two apart.
     #[default]
     Unknown,
     Keyboard,
     Mouse,
+    /// A controller.
+    Pad,
 }
 
 impl DeviceKind {
@@ -24,6 +28,7 @@ impl DeviceKind {
         match v {
             1 => DeviceKind::Keyboard,
             2 => DeviceKind::Mouse,
+            3 => DeviceKind::Pad,
             _ => DeviceKind::Unknown,
         }
     }
@@ -35,6 +40,7 @@ impl fmt::Display for DeviceKind {
             DeviceKind::Unknown => "unknown",
             DeviceKind::Keyboard => "keyboard",
             DeviceKind::Mouse => "mouse",
+            DeviceKind::Pad => "pad",
         })
     }
 }

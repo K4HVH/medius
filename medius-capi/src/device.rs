@@ -5,16 +5,20 @@ use std::os::raw::{c_char, c_void};
 use std::time::Duration;
 
 use medius::Device;
-use medius::{UpdateProgress, UpdateTarget};
+use medius::{MoveTiming, PendingMotion, UpdateProgress, UpdateTarget};
 
 use crate::convert::{
-    action_from_c, axis_from_c, blanket_from_c, emit_pace_from_c, input_to_medius, led_mode_from_c,
-    led_target_from_c, lock_target_to_medius, motion_from_c, move_timing_from_c, opt_slice,
-    patch_from_c, pending_motion_from_c, reboot_target_from_c, rewrite_rule_from_c, setup_from_c,
-    transform_from_c,
+    action_from_c, blanket_from_c, clip_triggers_to_c, emit_pace_from_c, input_to_medius,
+    led_mode_from_c, led_target_from_c, lock_target_to_medius, motion_from_c, move_timing_from_c,
+    opt_slice, output_target_from_c, output_value_from_c, patch_from_c, pending_motion_from_c,
+    reboot_target_from_c, rewrite_rule_from_c, setup_from_c, transform_from_c,
 };
 use crate::ctypes::*;
 use crate::error::{MediusStatus, clear_error, fail, guard, guard_status, record, status_of};
+use crate::helpers::{
+    medius_motion_accel, medius_motion_finger, medius_motion_gyro, medius_motion_stick,
+    medius_motion_trigger,
+};
 
 /// An open connection to one medius box; create with `medius_device_open`/`_find` and free with `medius_device_free`.
 pub struct MediusDevice {
@@ -283,6 +287,24 @@ pub unsafe extern "C" fn medius_device_find_keyboard_box(
     })
 }
 
+/// Open the first box whose clone is a controller, handshake, and write the handle to `*out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_find_pad_box(out: *mut *mut MediusDevice) -> MediusStatus {
+    guard_status(|| {
+        if out.is_null() {
+            return fail(MediusStatus::ErrInvalidArg, "null pointer");
+        }
+        match Device::find_pad_box() {
+            Ok(dev) => {
+                unsafe { *out = MediusDevice::boxed(dev) };
+                clear_error();
+                MediusStatus::Ok
+            }
+            Err(e) => record(&e),
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_rel(
     dev: *mut MediusDevice,
@@ -340,9 +362,131 @@ pub unsafe extern "C" fn medius_device_discard_motion(dev: *mut MediusDevice) ->
     with_device(dev, |d| d.discard_motion())
 }
 
-/// Drive one relative axis. `motion.kind` takes a `MEDIUS_MOTION_KIND_*` constant, `timing` a
-/// `MEDIUS_MOVE_TIMING_*` one and `pending` a `MEDIUS_PENDING_MOTION_*` one; any other value is
-/// `MEDIUS_STATUS_ERR_INVALID_ARG`.
+fn with_motion(dev: *mut MediusDevice, motion: MediusMotion, timing: MoveTiming) -> MediusStatus {
+    let Some(motion) = motion_from_c(motion) else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid stick, trigger or finger",
+        );
+    };
+    with_device(dev, |d| d.move_axis(motion, timing, PendingMotion::Keep))
+}
+
+/// Offset added to both axes of a stick until its next move, with right and down positive; the sum is clamped
+/// to -32768 to 32767, and 0, 0 lets go. `stick` takes a `MEDIUS_PAD_STICK_*` constant.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_stick(
+    dev: *mut MediusDevice,
+    stick: u8,
+    x: i32,
+    y: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_stick(stick, x, y), MoveTiming::Ride)
+}
+
+/// `medius_device_move_stick`, emitted whole in the next report.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_stick_now(
+    dev: *mut MediusDevice,
+    stick: u8,
+    x: i32,
+    y: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_stick(stick, x, y), MoveTiming::Now)
+}
+
+/// Pull added to a trigger until its next move; the sum is clamped to 0 to 65535, and 0 lets go. `trigger`
+/// takes a `MEDIUS_PAD_TRIGGER_*` constant.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_trigger(
+    dev: *mut MediusDevice,
+    trigger: u8,
+    value: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_trigger(trigger, value), MoveTiming::Ride)
+}
+
+/// `medius_device_move_trigger`, emitted whole in the next report.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_trigger_now(
+    dev: *mut MediusDevice,
+    trigger: u8,
+    value: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_trigger(trigger, value), MoveTiming::Now)
+}
+
+/// Thousandths of a degree a second added to each gyro axis until the next move; 0, 0, 0 lets go.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_gyro(
+    dev: *mut MediusDevice,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_gyro(x, y, z), MoveTiming::Ride)
+}
+
+/// `medius_device_move_gyro`, emitted whole in the next report.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_gyro_now(
+    dev: *mut MediusDevice,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_gyro(x, y, z), MoveTiming::Now)
+}
+
+/// Millionths of g added to each accelerometer axis until the next move; 0, 0, 0 lets go.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_accel(
+    dev: *mut MediusDevice,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_accel(x, y, z), MoveTiming::Ride)
+}
+
+/// `medius_device_move_accel`, emitted whole in the next report.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_accel_now(
+    dev: *mut MediusDevice,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_accel(x, y, z), MoveTiming::Now)
+}
+
+/// Position of an injected finger, 0 to 65535 from the touchpad's top left corner; `medius_device_press` puts
+/// it down there, or at the centre with no position set. `finger` takes a `MEDIUS_PAD_TOUCH_*` constant.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_finger(
+    dev: *mut MediusDevice,
+    finger: u8,
+    x: u16,
+    y: u16,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_finger(finger, x, y), MoveTiming::Ride)
+}
+
+/// `medius_device_move_finger`, emitted whole in the next report.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_move_finger_now(
+    dev: *mut MediusDevice,
+    finger: u8,
+    x: u16,
+    y: u16,
+) -> MediusStatus {
+    with_motion(dev, medius_motion_finger(finger, x, y), MoveTiming::Now)
+}
+
+/// Drive any `MediusMotion`, choosing when it's emitted and what happens to motion already held for a ride.
+/// `motion.kind` takes a `MEDIUS_MOTION_KIND_*` constant, `timing` a `MEDIUS_MOVE_TIMING_*` one and `pending`
+/// a `MEDIUS_PENDING_MOTION_*` one; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`. A control the clone
+/// lacks is ignored with no reply; `MediusCaps` says what it has.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_move_axis(
     dev: *mut MediusDevice,
@@ -385,7 +529,7 @@ fn with_input(
     })
 }
 
-/// Drive one momentary usage (button, key, or media) with an explicit action.
+/// Drive one momentary usage (button, key, media, controller button or finger) with an explicit action.
 /// `action` takes a `MEDIUS_ACTION_*` constant; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_inject(
@@ -399,7 +543,8 @@ pub unsafe extern "C" fn medius_device_inject(
     with_input(dev, input, |d, u| d.inject(u, action))
 }
 
-/// Press a usage (`MEDIUS_ACTION_PRESS`).
+/// Press a usage (`MEDIUS_ACTION_PRESS`). A finger goes down where `medius_device_move_finger` set it, or at
+/// the touchpad's centre.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_press(
     dev: *mut MediusDevice,
@@ -408,7 +553,8 @@ pub unsafe extern "C" fn medius_device_press(
     with_input(dev, input, |d, u| d.press(u))
 }
 
-/// Soft-release a usage: clear an injected press, leaving a hold on the real device intact.
+/// Soft-release a usage: clear an injected press, leaving a hold on the real device intact. To end a
+/// `medius_device_output`, use `medius_device_release_output`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_soft_release(
     dev: *mut MediusDevice,
@@ -424,6 +570,49 @@ pub unsafe extern "C" fn medius_device_force_release(
     input: MediusUsage,
 ) -> MediusStatus {
     with_input(dev, input, |d, u| d.force_release(u))
+}
+
+/// Set a motor, trigger effect or light until `medius_device_release_output`; reverts on control-PC silence.
+///
+/// | Target | Value |
+/// |---|---|
+/// | `medius_output_target_pad_motor` | `medius_output_value_level`, 0 to 65535 |
+/// | `medius_output_target_pad_trigger` | `medius_output_value_effect` |
+/// | `MEDIUS_PAD_LIGHT_COLOUR` | `medius_output_value_colour` |
+/// | `MEDIUS_PAD_LIGHT_PLAYER` | `medius_output_value_level`, a mask of 0 to 255, one bit a light. A controller that lights one at a time shows the lowest set |
+/// | `MEDIUS_PAD_LIGHT_MUTE` | `medius_output_value_level`: 0 off, 1 on, 2 pulsing |
+/// | `MEDIUS_PAD_LIGHT_GUIDE` | `medius_output_value_level`, a brightness of 0 to 255 |
+/// | `medius_output_target_key_light` | `medius_output_value_on` |
+///
+/// A value of another kind or outside its range is `MEDIUS_STATUS_ERR_INVALID_ARG`, and
+/// `medius_last_error_message` says what the target takes. A `kind` or id no constant names is the same
+/// status. An output the device lacks is ignored with no reply; `MediusCaps` says what it has.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_output(
+    dev: *mut MediusDevice,
+    target: MediusOutputTarget,
+    value: MediusOutputValue,
+) -> MediusStatus {
+    let (Some(target), Some(value)) = (output_target_from_c(target), output_value_from_c(value))
+    else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid output target or value",
+        );
+    };
+    with_device(dev, |d| d.output(target, value))
+}
+
+/// End a `medius_device_output`: the device is back to what the PC set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_release_output(
+    dev: *mut MediusDevice,
+    target: MediusOutputTarget,
+) -> MediusStatus {
+    let Some(target) = output_target_from_c(target) else {
+        return fail(MediusStatus::ErrInvalidArg, "invalid output target");
+    };
+    with_device(dev, |d| d.release(target))
 }
 
 fn with_lock_target(
@@ -468,7 +657,11 @@ fn with_blanket(
     })
 }
 
-/// Weigh native input on a target and direction; `scale` is the percent of the native value kept.
+/// Weigh a control in one direction; `scale` is the percent of its native value kept. A button,
+/// key, finger or keyboard light is blocked under 100 and passes at 100 or more, and a media usage is weighed
+/// whole. On an output, the scale weighs what the PC set: a motor's level, each sample of a
+/// haptic, an effect's strength, each of red, green and blue, or the guide light's brightness. The player
+/// and mute lights are off under 100.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_scale(
     dev: *mut MediusDevice,
@@ -479,8 +672,9 @@ pub unsafe extern "C" fn medius_device_scale(
     with_lock_target(dev, target, dir, |d, t, dir| d.scale(t, dir, scale))
 }
 
-/// Weigh a whole class blanket (X and Y, wheel, all buttons, all keys, or all media). `what` takes
-/// a `MEDIUS_BLANKET_*` constant and `dir` a `MEDIUS_DIRECTION_*` one; any other value is
+/// Weigh a whole group, as `medius_device_scale` weighs one control. On `MEDIUS_BLANKET_PAD_TOUCH`,
+/// `MEDIUS_DIRECTION_WITH`, `_AGAINST` or a negative scale weighs the fingers' positions alone.
+/// `what` takes a `MEDIUS_BLANKET_*` constant and `dir` a `MEDIUS_DIRECTION_*` one; any other value is
 /// `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_scale_all(
@@ -492,7 +686,7 @@ pub unsafe extern "C" fn medius_device_scale_all(
     with_blanket(dev, what, dir, |d, what, dir| d.scale_all(what, dir, scale))
 }
 
-/// Lock a target (axis or usage) on an edge. Buttons, keys and media usages lock alike.
+/// Lock a target in a direction.
 /// `dir` takes a `MEDIUS_DIRECTION_*` constant; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_lock(
@@ -514,7 +708,7 @@ pub unsafe extern "C" fn medius_device_unlock(
     with_lock_target(dev, target, dir, |d, t, dir| d.unlock(t, dir))
 }
 
-/// Lock a whole class blanket (X and Y, wheel, all buttons, all keys, or all media).
+/// Lock a whole group, as `medius_device_scale_all` weighs one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_lock_all(
     dev: *mut MediusDevice,
@@ -569,8 +763,9 @@ pub unsafe extern "C" fn medius_device_reapply(dev: *mut MediusDevice) -> Medius
     with_device(dev, |d| d.reapply())
 }
 
-/// Rescan by VID/PID, reopen this box, and re-apply held state. If the box replies on another
-/// control protocol, returns `MEDIUS_STATUS_ERR_BAD_PROTO_VER` and stays disconnected.
+/// Rescan by VID/PID, reopen this box, and re-apply held state. A release, unlock or removal that failed
+/// to send is sent first. If the box replies on another control protocol, returns
+/// `MEDIUS_STATUS_ERR_BAD_PROTO_VER` and stays disconnected.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_reconnect(dev: *mut MediusDevice) -> MediusStatus {
     with_device(dev, |d| d.reconnect())
@@ -875,8 +1070,8 @@ pub unsafe extern "C" fn medius_device_query_patch_entry(
     query(dev, out, |d| d.query_patch_entry(index))
 }
 
-// Field transforms (§3.15): faithful field operations on the semantic path, not gated on the
-// imperfect-clone opt-in.
+// Transforms: one control given to another on the semantic path, not gated on the imperfect-clone
+// opt-in.
 
 fn with_transform(
     dev: *mut MediusDevice,
@@ -897,14 +1092,24 @@ fn with_transform(
     })
 }
 
-/// `TRANSFORM` (§3.15): add or overwrite one field transform, fire-and-forget. It swaps or remaps a
-/// field the clone already declares, so it is faithful and needs no imperfect-clone opt-in. To
-/// weigh or reverse a field, use `medius_device_scale`; it runs first and passes the transform what
-/// it kept. Entries are keyed by `(source, dest)` and apply in installation order. `transform->op`
-/// takes a `MEDIUS_TRANSFORM_OP_*` constant, and `source`/`dest` a `MEDIUS_LOCK_TARGET_KIND_*` axis
-/// or usage. A combination the op cannot address (including one field as both ends) gives
-/// `MEDIUS_STATUS_ERR_TRANSFORM_OP_FIELDS`. An entry beyond `MEDIUS_MAX_TRANSFORM_ENTRIES` gives
-/// `..._TRANSFORM_TABLE_FULL`. `medius_device_query_transforms` confirms what the box holds.
+/// `TRANSFORM`: add or overwrite one transform, fire-and-forget. Build it with
+/// `medius_transform_remap`, `_copy` or `_swap`.
+///
+/// Every transform reads the native value, after `medius_device_scale`, and what several give one control
+/// adds up. An entry is keyed by its source, dest and level's sign, and a second with that key overwrites its
+/// op, level and amount.
+///
+/// Refused before anything is sent:
+///
+/// - a usage no device has: `MEDIUS_STATUS_ERR_INVALID_ARG`;
+/// - one control as both ends, a transform to a haptic, or a swap with one:
+///   `MEDIUS_STATUS_ERR_TRANSFORM_OP_FIELDS`;
+/// - a `level` or `amount` of 0 where the transform needs one, or one set where it takes none:
+///   `MEDIUS_STATUS_ERR_TRANSFORM_VALUE`;
+/// - an entry beyond `MEDIUS_MAX_TRANSFORM_ENTRIES`: `MEDIUS_STATUS_ERR_TRANSFORM_TABLE_FULL`.
+///
+/// The box ignores a control the clone lacks with no reply: `medius_device_query_transforms` confirms what it
+/// holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_transform(
     dev: *mut MediusDevice,
@@ -913,8 +1118,9 @@ pub unsafe extern "C" fn medius_device_transform(
     with_transform(dev, transform, |d, t| d.transform(&t))
 }
 
-/// `TRANSFORM` remove (§3.15): drop the transform keyed by `transform`'s `(source, dest)`, ignoring
-/// its op; a no-op on the box if no such entry is held.
+/// `TRANSFORM` remove: drop every transform with `transform`'s source and dest, whatever its op and
+/// amount. With a `level` other than 0, drop only the one on that side of 0. A no-op on the box if it holds
+/// none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_untransform(
     dev: *mut MediusDevice,
@@ -923,29 +1129,28 @@ pub unsafe extern "C" fn medius_device_untransform(
     with_transform(dev, transform, |d, t| d.untransform(&t))
 }
 
-/// `TRANSFORM` clear (§3.15): drop the whole transform table.
+/// `TRANSFORM` clear: drop the whole transform table.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_clear_transforms(dev: *mut MediusDevice) -> MediusStatus {
     with_device(dev, |d| d.clear_transforms())
 }
 
-/// Exchange two axes: a `medius_device_transform` swap. `a` and `b` take
-/// `MEDIUS_AXIS_*` constants; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
+/// Exchange two controls: `medius_device_transform` of `medius_transform_swap`. A pair that needs a level or
+/// an amount goes through `medius_device_transform`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_transform_swap(
     dev: *mut MediusDevice,
-    a: u8,
-    b: u8,
+    a: MediusLockTarget,
+    b: MediusLockTarget,
 ) -> MediusStatus {
-    let (Some(a), Some(b)) = (axis_from_c(a), axis_from_c(b)) else {
-        return fail(MediusStatus::ErrInvalidArg, "invalid axis");
+    let (Some(a), Some(b)) = (lock_target_to_medius(a), lock_target_to_medius(b)) else {
+        return fail(MediusStatus::ErrInvalidArg, "invalid transform control");
     };
     with_device(dev, |d| d.transform_swap(a, b))
 }
 
-/// Remap a source field into a destination: a `medius_device_transform` remap. `source` and `dest`
-/// are a `MEDIUS_LOCK_TARGET_KIND_*` axis or usage; an unnamed `kind` or usage is
-/// `MEDIUS_STATUS_ERR_INVALID_ARG`.
+/// Give `dest` the `source` control, which then reads as untouched: `medius_device_transform` of
+/// `medius_transform_remap`. A pair that needs a level or an amount goes through `medius_device_transform`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_transform_remap(
     dev: *mut MediusDevice,
@@ -960,6 +1165,23 @@ pub unsafe extern "C" fn medius_device_transform_remap(
         );
     };
     with_device(dev, |d| d.transform_remap(source, dest))
+}
+
+/// Give `dest` the `source` control, which stays: `medius_device_transform` of `medius_transform_copy`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_transform_copy(
+    dev: *mut MediusDevice,
+    source: MediusLockTarget,
+    dest: MediusLockTarget,
+) -> MediusStatus {
+    let (Some(source), Some(dest)) = (lock_target_to_medius(source), lock_target_to_medius(dest))
+    else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid transform source or dest",
+        );
+    };
+    with_device(dev, |d| d.transform_copy(source, dest))
 }
 
 /// `QUERY(TRANSFORMS)` into `*out`: the transform table, a row per entry.
@@ -1065,9 +1287,10 @@ pub unsafe extern "C" fn medius_device_set_render(
 
 /// Set the percent of the host's command interval an injected delta is released across. 0 puts
 /// the whole delta on the next emitted report, 100 spreads it across one command interval, and >100
-/// overlaps. A command loop at the native report rate keeps each command whole, on one report.
-/// Until the box learns the host's command period from `MOVE` arrivals, each delta is emitted
-/// whole.
+/// overlaps. A command loop at the native report rate keeps each command whole, on one report. A stick,
+/// trigger, motion sensor or finger moved to a new value gets there in a straight line over the same time.
+/// Until the box learns the host's command period from `MOVE` arrivals, each delta is emitted whole, as is any move sent with
+/// `MEDIUS_MOVE_TIMING_NOW`, `MEDIUS_PENDING_MOTION_FLUSH` or `MEDIUS_PENDING_MOTION_DISCARD`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_set_spread(
     dev: *mut MediusDevice,
@@ -1244,6 +1467,29 @@ pub unsafe extern "C" fn medius_device_query_locks(
     query(dev, out, |d| d.query_locks())
 }
 
+/// `QUERY(CLIP_TRIGGERS)`: the clip triggers the box holds, in the order they were bound, each in the shape
+/// `medius_clip_bind` takes. If one number or bus event fires several, the box runs them in that order. A
+/// wildcard-class trigger another program bound is left out.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_device_query_clip_triggers(
+    dev: *mut MediusDevice,
+    out: *mut MediusClipTriggers,
+) -> MediusStatus {
+    guard_status(|| {
+        if dev.is_null() || out.is_null() {
+            return fail(MediusStatus::ErrInvalidArg, "null pointer");
+        }
+        match unsafe { &(*dev).inner }.query_clip_triggers() {
+            Ok(triggers) => {
+                unsafe { clip_triggers_to_c(&triggers, out) };
+                clear_error();
+                MediusStatus::Ok
+            }
+            Err(e) => record(&e),
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_device_query_catch(
     dev: *mut MediusDevice,
@@ -1373,7 +1619,7 @@ pub extern "C" fn medius_default_keepalive_cadence_ms() -> u32 {
 
 /// The C ABI version this header declares, bumped on any breaking change. Compare with
 /// `medius_abi_version()` once at start-up.
-pub const MEDIUS_ABI_VERSION: u32 = 12;
+pub const MEDIUS_ABI_VERSION: u32 = 13;
 
 /// The loaded library's C ABI version, bumped on any breaking header change. Compare with
 /// `MEDIUS_ABI_VERSION` once at start-up. On a mismatch call nothing else: the header's struct

@@ -119,7 +119,7 @@ fn async_clip_set_ride_sends_the_ride_id() {
         .filter(|f| f.ty == FrameType::ClipSet)
         .map(|f| f.payload)
         .collect();
-    assert_eq!(sent, vec![vec![3, 1]]);
+    assert_eq!(sent, vec![vec![3, 1, 0]]);
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn async_packet_trigger_calls_send_the_same_frames_as_the_sync_ones() {
 fn async_scale_verbs_send_the_same_frames_as_the_sync_ones() {
     use crate::protocol::FrameType;
     use crate::protocol::opcode::{
-        LOCK_CLS_AXIS, LOCK_CLS_MEDIA, LOCK_DIR_AGAINST, LOCK_DIR_BOTH, LOCK_DIR_WITH,
+        LOCK_CLS_AXIS, LOCK_CLS_MEDIA, LOCK_DIR_AGAINST, LOCK_DIR_BOTH, LOCK_DIR_POS, LOCK_DIR_WITH,
     };
     use crate::{Axis, Blanket, Direction, MediaKey};
 
@@ -189,7 +189,7 @@ fn async_scale_verbs_send_the_same_frames_as_the_sync_ones() {
             vec![LOCK_CLS_AXIS, 2, 0, LOCK_DIR_WITH, 130, 0],
             vec![LOCK_CLS_AXIS, 0, 0, LOCK_DIR_BOTH, 50, 0],
             vec![LOCK_CLS_AXIS, 1, 0, LOCK_DIR_BOTH, 50, 0],
-            vec![LOCK_CLS_MEDIA, 0xE2, 0x00, LOCK_DIR_BOTH, 0, 0],
+            vec![LOCK_CLS_MEDIA, 0xE2, 0x00, LOCK_DIR_POS, 0, 0],
         ]
     );
 }

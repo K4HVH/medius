@@ -7,8 +7,8 @@
 [![Discord](https://img.shields.io/badge/discord-medius-5865F2?logo=discord&logoColor=white)](https://discord.gg/ArRqcA84pB)
 
 The Rust library for [Medius](https://medius.k4tech.net), replacement firmware for the MAKCU box. It drives a box
-over its USB-serial control port: inject mouse, keyboard and media input, lock or scale native input, catch the
-traffic through the box, play clips and update the firmware.
+over its USB-serial control port: inject mouse, keyboard, media and controller input, lock or scale any control, catch
+the traffic through the box, play clips and update the firmware.
 
 [Install Medius](https://medius.k4tech.net/dashboard/setup) · [Dashboard](https://medius.k4tech.net/dashboard) ·
 [Docs](https://medius.k4tech.net/library) · [Stock vs Medius](https://medius.k4tech.net/comparison) ·
@@ -43,8 +43,19 @@ fn main() -> Result<()> {
 ```
 
 `Device` is `Send + Sync` and cheap to clone. A command returns as soon as its frame is sent; a query waits for the
-reply. The crate reconnects by itself. After a reconnect or a box restart, it restores held keys and buttons, locks,
-rules, transforms and subscriptions.
+reply. The crate reconnects by itself. After a reconnect or a box restart, it restores held keys and buttons, controller
+moves, outputs, locks, rules, transforms and subscriptions. A release or unlock that failed to send on the dropped
+link is sent then too.
+
+A controller takes the same commands. A move stays until the next one, and `output` sets a motor, trigger effect or
+light:
+
+```rust
+device.press(PadButton::South)?;                        // A, or cross
+device.move_stick(PadStick::Right, 4200, 0)?;           // added to the native stick
+device.scale(PadAxis::RightX, Direction::Against, 40)?; // 40% of native motion opposing it
+device.output(PadMotor::Low, 30000)?;                   // until device.release(PadMotor::Low)
+```
 
 ## Other languages
 

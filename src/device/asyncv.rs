@@ -4,16 +4,17 @@ use crate::error::{Error, Result};
 use crate::link::Link;
 use crate::protocol::opcode::{
     OPT_BEARING, OPT_EMIT, OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_RENDER, OPT_SPREAD,
-    Q_CAPS, Q_CATCH, Q_CLIP, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS, Q_PATCH_ENTRY,
-    Q_PATCHES, Q_RATE, Q_REWRITE, Q_REWRITE_ENTRY, Q_STATS, Q_TRANSFORMS, Q_VERSION,
+    Q_CAPS, Q_CATCH, Q_CLIP, Q_CLIP_TRIGGERS, Q_DEVICE_INFO, Q_FIRMWARE, Q_HEALTH, Q_LOCKS,
+    Q_PATCH_ENTRY, Q_PATCHES, Q_RATE, Q_REWRITE, Q_REWRITE_ENTRY, Q_STATS, Q_TRANSFORMS, Q_VERSION,
 };
 use crate::protocol::{Resp, parse_resp};
 use crate::types::{
     Action, Axis, Bearing, BearingMode, Blanket, Caps, CatchFilter, CatchState, ClipBuilder,
-    ClipPacketTrigger, ClipSettings, ClipStatus, ClipTrigger, CountersSnapshot, DeviceInfo,
-    Direction, Edge, EmitPace, EmitPaceStatus, FirmwareInfo, Health, ImperfectStatus, LedMode,
-    LedTarget, LockTarget, Locks, Motion, MoveTiming, Patch, PatchSet, PendingMotion, Rate,
-    RebootTarget, RenderMode, RenderStatus, RewriteRule, RewriteTable, Setup, SpreadStatus, Stats,
+    ClipPacketTrigger, ClipSettings, ClipSource, ClipStatus, ClipTrigger, CountersSnapshot,
+    DeviceInfo, Direction, Edge, EmitPace, EmitPaceStatus, FirmwareInfo, Health, ImperfectStatus,
+    LedMode, LedTarget, LockTarget, Locks, Motion, MoveTiming, OutputTarget, OutputValue, PadStick,
+    PadTouch, PadTrigger, Patch, PatchSet, PendingMotion, Rate, RebootTarget, ReleaseTarget,
+    RenderMode, RenderStatus, RewriteRule, RewriteTable, Setup, SpreadStatus, Stats,
     TransferOutcome, Transform, Transforms, UpdateProgress, UpdateTarget, Usage, Version,
 };
 
@@ -97,7 +98,57 @@ impl AsyncDevice {
         self.dev().discard_motion()
     }
 
-    /// `MOVE`: any relative axis (cursor, wheel, AC Pan); see [`Device::move_axis`].
+    /// `MOVE` (stick); see [`Device::move_stick`].
+    pub fn move_stick(&self, stick: PadStick, x: i32, y: i32) -> Result<()> {
+        self.dev().move_stick(stick, x, y)
+    }
+
+    /// `MOVE` (stick), emitted whole in the next report; see [`Device::move_stick_now`].
+    pub fn move_stick_now(&self, stick: PadStick, x: i32, y: i32) -> Result<()> {
+        self.dev().move_stick_now(stick, x, y)
+    }
+
+    /// `MOVE` (trigger); see [`Device::move_trigger`].
+    pub fn move_trigger(&self, trigger: PadTrigger, value: i32) -> Result<()> {
+        self.dev().move_trigger(trigger, value)
+    }
+
+    /// `MOVE` (trigger), emitted whole in the next report; see [`Device::move_trigger_now`].
+    pub fn move_trigger_now(&self, trigger: PadTrigger, value: i32) -> Result<()> {
+        self.dev().move_trigger_now(trigger, value)
+    }
+
+    /// `MOVE` (gyro); see [`Device::move_gyro`].
+    pub fn move_gyro(&self, x: i32, y: i32, z: i32) -> Result<()> {
+        self.dev().move_gyro(x, y, z)
+    }
+
+    /// `MOVE` (gyro), emitted whole in the next report; see [`Device::move_gyro_now`].
+    pub fn move_gyro_now(&self, x: i32, y: i32, z: i32) -> Result<()> {
+        self.dev().move_gyro_now(x, y, z)
+    }
+
+    /// `MOVE` (accelerometer); see [`Device::move_accel`].
+    pub fn move_accel(&self, x: i32, y: i32, z: i32) -> Result<()> {
+        self.dev().move_accel(x, y, z)
+    }
+
+    /// `MOVE` (accelerometer), emitted whole in the next report; see [`Device::move_accel_now`].
+    pub fn move_accel_now(&self, x: i32, y: i32, z: i32) -> Result<()> {
+        self.dev().move_accel_now(x, y, z)
+    }
+
+    /// `MOVE` (finger); see [`Device::move_finger`].
+    pub fn move_finger(&self, finger: PadTouch, x: u16, y: u16) -> Result<()> {
+        self.dev().move_finger(finger, x, y)
+    }
+
+    /// `MOVE` (finger), emitted whole in the next report; see [`Device::move_finger_now`].
+    pub fn move_finger_now(&self, finger: PadTouch, x: u16, y: u16) -> Result<()> {
+        self.dev().move_finger_now(finger, x, y)
+    }
+
+    /// `MOVE`: any motion; see [`Device::move_axis`].
     pub fn move_axis(
         &self,
         motion: Motion,
@@ -107,7 +158,7 @@ impl AsyncDevice {
         self.dev().move_axis(motion, timing, pending)
     }
 
-    /// `INJECT`: override a button, key or media usage; see [`Device::inject`].
+    /// `INJECT`: override a momentary usage; see [`Device::inject`].
     pub fn inject(&self, usage: impl Into<Usage>, action: Action) -> Result<()> {
         self.dev().inject(usage, action)
     }
@@ -117,14 +168,23 @@ impl AsyncDevice {
         self.dev().press(usage)
     }
 
-    /// Soft-release a usage; see [`Device::release`].
-    pub fn release(&self, usage: impl Into<Usage>) -> Result<()> {
-        self.dev().release(usage)
+    /// Soft-release a usage, or end an output; see [`Device::release`].
+    pub fn release(&self, target: impl Into<ReleaseTarget>) -> Result<()> {
+        self.dev().release(target)
     }
 
     /// Force-release a usage; see [`Device::force_release`].
     pub fn force_release(&self, usage: impl Into<Usage>) -> Result<()> {
         self.dev().force_release(usage)
+    }
+
+    /// `OUTPUT`: set a motor, trigger effect or light; see [`Device::output`].
+    pub fn output(
+        &self,
+        target: impl Into<OutputTarget>,
+        value: impl Into<OutputValue>,
+    ) -> Result<()> {
+        self.dev().output(target, value)
     }
 
     /// `RESET`: return to passthrough; see [`Device::reset`].
@@ -168,7 +228,7 @@ impl AsyncDevice {
         self.dev().led(target, mode, level)
     }
 
-    /// `LOCK`: weigh native input on a target; see [`Device::scale`].
+    /// `LOCK`: weigh a control; see [`Device::scale`].
     pub fn scale(
         &self,
         target: impl Into<LockTarget>,
@@ -188,7 +248,7 @@ impl AsyncDevice {
         self.dev().scale_all(what, direction, scale)
     }
 
-    /// `LOCK`: block a usage (button/key/media) or axis; see [`Device::lock`].
+    /// `LOCK`: block a usage or axis; see [`Device::lock`].
     pub fn lock(&self, target: impl Into<LockTarget>, direction: Direction) -> Result<()> {
         self.dev().lock(target, direction)
     }
@@ -650,12 +710,12 @@ impl AsyncDevice {
         crate::types::patch::patch_entry_from_payload(&payload).ok_or(Error::NoReply)
     }
 
-    /// `TRANSFORM`: add one field transform (ungated); see [`Device::transform`].
+    /// `TRANSFORM`: add one transform (ungated); see [`Device::transform`].
     pub fn transform(&self, t: &Transform) -> Result<()> {
         self.dev().transform(t)
     }
 
-    /// `TRANSFORM` remove: drop one transform by key; see [`Device::untransform`].
+    /// `TRANSFORM` remove: drop a source and destination's transforms; see [`Device::untransform`].
     pub fn untransform(&self, t: &Transform) -> Result<()> {
         self.dev().untransform(t)
     }
@@ -665,12 +725,21 @@ impl AsyncDevice {
         self.dev().clear_transforms()
     }
 
-    /// `TRANSFORM`: exchange two axes; see [`Device::transform_swap`].
-    pub fn transform_swap(&self, a: Axis, b: Axis) -> Result<()> {
+    /// `TRANSFORM`: exchange two controls; see [`Device::transform_swap`].
+    pub fn transform_swap(&self, a: impl Into<LockTarget>, b: impl Into<LockTarget>) -> Result<()> {
         self.dev().transform_swap(a, b)
     }
 
-    /// `TRANSFORM`: remap a source field into a destination; see [`Device::transform_remap`].
+    /// `TRANSFORM`: give the destination the source, which stays; see [`Device::transform_copy`].
+    pub fn transform_copy(
+        &self,
+        source: impl Into<LockTarget>,
+        dest: impl Into<LockTarget>,
+    ) -> Result<()> {
+        self.dev().transform_copy(source, dest)
+    }
+
+    /// `TRANSFORM`: give the destination the source, which then reads as untouched; see [`Device::transform_remap`].
     pub fn transform_remap(
         &self,
         source: impl Into<LockTarget>,
@@ -687,6 +756,19 @@ impl AsyncDevice {
             .await?;
         match parse_resp(&payload) {
             Some(Resp::Transforms(t)) => Ok(t),
+            _ => Err(Error::NoReply),
+        }
+    }
+
+    /// `QUERY(CLIP_TRIGGERS)`: the triggers on controls and bus events; see
+    /// [`Device::query_clip_triggers`].
+    pub async fn query_clip_triggers(&self) -> Result<Vec<ClipTrigger>> {
+        let payload = self
+            .link
+            .query_async(Q_CLIP_TRIGGERS, self.link.query_timeout_default())
+            .await?;
+        match parse_resp(&payload) {
+            Some(Resp::ClipTriggers(t)) => Ok(t),
             _ => Err(Error::NoReply),
         }
     }
@@ -737,6 +819,11 @@ impl AsyncDevice {
     pub fn find_keyboard_box() -> Result<AsyncDevice> {
         Ok(Device::find_keyboard_box()?.into_async())
     }
+
+    /// Open the first box cloning a controller; see [`Device::find_pad_box`].
+    pub fn find_pad_box() -> Result<AsyncDevice> {
+        Ok(Device::find_pad_box()?.into_async())
+    }
 }
 
 /// Async view over a [`ClipHandle`](crate::ClipHandle) (§3.11); see [`AsyncDevice::clip`].
@@ -771,14 +858,20 @@ impl AsyncClipHandle {
         self.inner.set_ride(on)
     }
 
-    /// Add or overwrite an input trigger; see [`ClipHandle::bind`](crate::ClipHandle::bind).
+    /// Add or overwrite a trigger on a control or bus event; see [`ClipHandle::bind`](crate::ClipHandle::bind).
     pub fn bind(&self, trigger: ClipTrigger) -> Result<()> {
         self.inner.bind(trigger)
     }
 
-    /// Remove an input trigger; see [`ClipHandle::unbind`](crate::ClipHandle::unbind).
-    pub fn unbind(&self, usage: impl Into<Usage>, edge: Edge) -> Result<()> {
-        self.inner.unbind(usage, edge)
+    /// Remove a source's triggers; see [`ClipHandle::unbind`](crate::ClipHandle::unbind).
+    pub fn unbind(&self, on: impl Into<ClipSource>, edge: Edge) -> Result<()> {
+        self.inner.unbind(on, edge)
+    }
+
+    /// Remove the trigger on one side of 0; see
+    /// [`ClipHandle::unbind_past`](crate::ClipHandle::unbind_past).
+    pub fn unbind_past(&self, on: impl Into<ClipSource>, edge: Edge, level: i32) -> Result<()> {
+        self.inner.unbind_past(on, edge, level)
     }
 
     /// Add or overwrite a packet trigger; see

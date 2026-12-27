@@ -7,7 +7,7 @@ pub struct CountersSnapshot {
     pub frames_tx: u64,
     /// Frames decoded from the transport.
     pub frames_rx: u64,
-    /// Frames dropped for a failed CRC.
+    /// Frames dropped as damaged: a failed CRC, or an end that never came.
     pub crc_drops: u64,
     /// Successful reconnects.
     pub reconnects: u64,

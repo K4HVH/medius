@@ -16,8 +16,8 @@ use crate::types::Direction;
 /// Traffic class a rewrite rule may address (§3.14).
 ///
 /// `CATCH`'s traffic classes in the write direction: exactly the set the box rewrites. The
-/// parsed-input classes (button, key, media, axis) and the bus class have no variant.
-/// [`Any`](RewriteClass::Any) acts at every surface a packet crosses.
+/// parsed-input, controller output and bus classes have no variant. [`Any`](RewriteClass::Any) acts at every
+/// surface a packet crosses.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RewriteClass {
@@ -141,7 +141,7 @@ impl RewriteAction {
         )
     }
 
-    /// Whether this action is admissible on `class`, mirroring the box's `rewrite_action_ok`: `Drop`
+    /// Whether this action is admissible on `class`, as the box checks it: `Drop`
     /// on report surfaces only, `Answer`/`Stall`/`Nak`/the reply rewrites on control only.
     pub fn is_valid_for(self, class: RewriteClass) -> bool {
         let ctl = class.is_control();

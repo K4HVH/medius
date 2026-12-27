@@ -6,26 +6,58 @@ import ctypes
 from typing import Iterable, Optional, Sequence, Tuple, Union
 
 from . import _native
-from ._enums import Action, Blanket, ClipAction, Direction, Edge
+from ._enums import Action, Blanket, Direction, Edge, MotionKind, PadStick, PadTouch, PadTrigger
 from ._errors import check
 from ._handle import Handle
 from ._types import (
     ClipPacketTrigger,
     ClipSettings,
+    ClipSource,
     ClipStatus,
     ClipTrigger,
+    Motion,
+    OutputTarget,
+    OutputValue,
     Setup,
     Usage,
+    _as_clip_source,
+    _as_usage,
     _bytes_buf,
     _enum,
+    _finger_at,
     _i16,
+    _i32,
+    _is_output,
+    _output_target,
+    _output_value,
     _u8,
     _u16,
+    blanket_bits,
     clip_packet_trigger_to_c,
     clip_settings_from_c,
     clip_status_from_c,
+    clip_trigger_to_c,
     setup_to_c,
 )
+
+
+def _frame_move(frame, motion: Motion, what: str):
+    if not isinstance(motion, Motion):
+        raise TypeError(f"{what} must be a Motion, got {type(motion).__name__}")
+    lib, m = _native.lib, motion._c
+    kind = MotionKind(m.kind)
+    if kind == MotionKind.STICK:
+        check(lib.medius_clip_frame_move_stick(frame, m.id, m.x, m.y))
+    elif kind == MotionKind.TRIGGER:
+        check(lib.medius_clip_frame_move_trigger(frame, m.id, m.x))
+    elif kind == MotionKind.GYRO:
+        check(lib.medius_clip_frame_move_gyro(frame, m.x, m.y, m.z))
+    elif kind == MotionKind.ACCEL:
+        check(lib.medius_clip_frame_move_accel(frame, m.x, m.y, m.z))
+    elif kind == MotionKind.FINGER:
+        check(lib.medius_clip_frame_move_finger(frame, m.id, m.x, m.y))
+    else:
+        raise ValueError(f"{what} is a mouse motion; give it as dx, dy, wheel or pan")
 
 
 class ClipBuilder(Handle):
@@ -69,24 +101,71 @@ class ClipBuilder(Handle):
         return self
 
     def press(self, usage: Usage) -> "ClipBuilder":
-        """A frame pressing a usage (button, key, or media)."""
-        check(self._call(_native.lib.medius_clip_builder_press, usage._c))
+        """A frame pressing a usage, as `Device.press` does."""
+        check(self._call(_native.lib.medius_clip_builder_press, _as_usage(usage)._c))
         return self
 
-    def release(self, usage: Usage) -> "ClipBuilder":
-        """A frame soft-releasing a usage; a hold on the real device stays."""
-        check(self._call(_native.lib.medius_clip_builder_release, usage._c))
+    def release(self, target: Union[Usage, OutputTarget]) -> "ClipBuilder":
+        """A frame soft-releasing a usage (a hold on the real device stays), or giving an output back
+        to the PC, as `Device.soft_release` does."""
+        lib = _native.lib
+        if _is_output(target):
+            check(self._call(lib.medius_clip_builder_release_output, _output_target(target)))
+        else:
+            check(self._call(lib.medius_clip_builder_release, _as_usage(target)._c))
         return self
 
     def force_release(self, usage: Usage) -> "ClipBuilder":
         """A frame force-releasing a usage, masking a hold on the real device too."""
-        check(self._call(_native.lib.medius_clip_builder_force_release, usage._c))
+        check(self._call(_native.lib.medius_clip_builder_force_release, _as_usage(usage)._c))
         return self
 
     def edge(self, usage: Usage, action: Action = Action.PRESS) -> "ClipBuilder":
-        """A one-edge frame for any `Usage` (button, key, or media) with an explicit `Action`."""
+        """A one-edge frame for any usage with an explicit `Action`."""
         action = _enum(action, Action, "action")
-        check(self._call(_native.lib.medius_clip_builder_edge, usage._c, int(action)))
+        check(self._call(_native.lib.medius_clip_builder_edge, _as_usage(usage)._c, int(action)))
+        return self
+
+    def move_stick(self, stick: PadStick, x: int, y: int) -> "ClipBuilder":
+        """A frame moving a stick, as `Device.move_stick_now` does. When the clip ends or stops, each
+        control it moved goes back to what the `Device.move_*` calls last set."""
+        stick = int(_enum(stick, PadStick, "stick"))
+        x, y = _i32(x, "x"), _i32(y, "y")
+        check(self._call(_native.lib.medius_clip_builder_move_stick, stick, x, y))
+        return self
+
+    def move_trigger(self, trigger: PadTrigger, value: int) -> "ClipBuilder":
+        """A frame moving a trigger, as `Device.move_trigger_now` does; see `move_stick`."""
+        trigger = int(_enum(trigger, PadTrigger, "trigger"))
+        value = _i32(value, "value")
+        check(self._call(_native.lib.medius_clip_builder_move_trigger, trigger, value))
+        return self
+
+    def move_gyro(self, x: int, y: int, z: int) -> "ClipBuilder":
+        """A frame moving the gyro, as `Device.move_gyro_now` does; see `move_stick`."""
+        x, y, z = _i32(x, "x"), _i32(y, "y"), _i32(z, "z")
+        check(self._call(_native.lib.medius_clip_builder_move_gyro, x, y, z))
+        return self
+
+    def move_accel(self, x: int, y: int, z: int) -> "ClipBuilder":
+        """A frame moving the accelerometer, as `Device.move_accel_now` does; see `move_stick`."""
+        x, y, z = _i32(x, "x"), _i32(y, "y"), _i32(z, "z")
+        check(self._call(_native.lib.medius_clip_builder_move_accel, x, y, z))
+        return self
+
+    def move_finger(self, finger: PadTouch, x: int, y: int) -> "ClipBuilder":
+        """A frame moving an injected finger, as `Device.move_finger_now` does; see `move_stick`."""
+        finger = int(_enum(finger, PadTouch, "finger"))
+        x, y = _finger_at(x, y)
+        check(self._call(_native.lib.medius_clip_builder_move_finger, finger, x, y))
+        return self
+
+    def output(self, target: OutputTarget, value: OutputValue) -> "ClipBuilder":
+        """A frame setting an output, as `Device.output` does. When the clip ends or stops, the output
+        goes back to what `Device.output` last set, or to the PC's value. `ClipHandle.append` checks
+        that the target takes the value."""
+        target, value = _output_target(target), _output_value(value)
+        check(self._call(_native.lib.medius_clip_builder_output, target, value))
         return self
 
     def raw(self, ep: int, direction: Direction, data: bytes) -> "ClipBuilder":
@@ -113,8 +192,14 @@ class ClipBuilder(Handle):
         edges: Iterable[Tuple[Usage, Action]] = (),
         raw: Iterable[Tuple[int, Direction, bytes]] = (),
         transfers: Iterable[Union[Tuple[int, Setup], Tuple[int, Setup, bytes]]] = (),
+        moves: Iterable[Motion] = (),
+        outputs: Iterable[Tuple[OutputTarget, Optional[OutputValue]]] = (),
     ) -> "ClipBuilder":
-        """A general content frame: motion, wheel and pan deltas plus `(Usage, Action)` edges, `(ep, direction, bytes)` raw reports and `(ep, setup)` or `(ep, setup, out_bytes)` transfers on the same frame."""
+        """A general content frame, everything in it emitted on the same frame: motion, wheel and pan
+        deltas, `(Usage, Action)` edges, `(ep, direction, bytes)` raw reports, `(ep, setup)` or
+        `(ep, setup, out_bytes)` transfers, controller `moves` (`Motion.stick` and the rest, see
+        `move_stick`) and `(target, value)` outputs (see `output`), whose value `None` gives the output
+        back to the PC."""
         lib = _native.lib
         frame = lib.medius_clip_frame_new()
         if not frame:
@@ -125,7 +210,7 @@ class ClipBuilder(Handle):
             check(lib.medius_clip_frame_pan(frame, _i16(pan, "pan")))
             for i, (usage, action) in enumerate(edges or ()):
                 action = _enum(action, Action, f"edges[{i}].action")
-                check(lib.medius_clip_frame_edge(frame, usage._c, int(action)))
+                check(lib.medius_clip_frame_edge(frame, _as_usage(usage)._c, int(action)))
             for i, (ep, direction, data) in enumerate(raw or ()):
                 direction = _enum(direction, Direction, f"raw[{i}].direction")
                 buf, n = _bytes_buf(data, f"raw[{i}].bytes")
@@ -141,6 +226,14 @@ class ClipBuilder(Handle):
                 buf, n = _bytes_buf(out, f"transfers[{i}].out")
                 ep = _u8(ep, f"transfers[{i}].ep")
                 check(lib.medius_clip_frame_transfer(frame, ep, setup_to_c(setup), buf, n))
+            for i, motion in enumerate(moves or ()):
+                _frame_move(frame, motion, f"moves[{i}]")
+            for target, value in outputs or ():
+                target = _output_target(target)
+                if value is None:
+                    check(lib.medius_clip_frame_release_output(frame, target))
+                else:
+                    check(lib.medius_clip_frame_output(frame, target, _output_value(value)))
             check(self._call(lib.medius_clip_builder_frame, frame))
         finally:
             lib.medius_clip_frame_free(frame)
@@ -151,10 +244,11 @@ class ClipHandle(Handle):
     """A handle to one box's buffered-clip playback, from `Device.clip`; keep one handle per clip
     session.
 
-    A trigger runs a clip verb on the box with no host round trip. One set holds two kinds: an input
-    trigger (`bind`) fires on a button, key or media edge; a packet trigger (`bind_packet`) fires on
-    a packet crossing a traffic surface. `clear_triggers` removes both; `query_config` reads both
-    back.
+    A trigger runs a clip verb on the box with no host round trip. There are two kinds. A
+    `ClipTrigger` (`bind`) fires on a native control, what the PC sends a controller, a keyboard's light or
+    a bus event; `Device.query_clip_triggers` reads them back. A `ClipPacketTrigger` (`bind_packet`)
+    fires on a packet crossing a traffic surface; `query_config` reads them back. `clear_triggers`
+    removes both.
     """
 
     _free = "medius_clip_free"
@@ -168,11 +262,10 @@ class ClipHandle(Handle):
         check(self._call(lambda c: builder._call(lambda b: _native.lib.medius_clip_append(c, b))))
 
     def set_autolock(self, scope: Optional[Sequence[Blanket]] = None):
-        """Auto-lock these input groups while the clip plays (clip-owned, released on stop). Set before the first append."""
-        groups = [int(_enum(b, Blanket, "scope")) for b in (scope or [])]
-        arr = (_native.u8 * len(groups))(*groups)
-        ptr = ctypes.cast(arr, ctypes.POINTER(_native.u8)) if groups else ctypes.POINTER(_native.u8)()
-        check(self._call(_native.lib.medius_clip_set_autolock, ptr, len(groups)))
+        """Auto-lock these groups while the clip plays (clip-owned, released on stop). The box reads the
+        scope as playback starts."""
+        bits = blanket_bits(scope or [], "scope")
+        check(self._call(_native.lib.medius_clip_set_autolock, bits))
 
     def set_loop(self, on: bool):
         """Loop playback at the clip end (retained mode only)."""
@@ -188,19 +281,29 @@ class ClipHandle(Handle):
         check(self._call(_native.lib.medius_clip_set_ride, 1 if on else 0))
 
     def bind(self, trigger: ClipTrigger):
-        """Add or overwrite an input trigger: `trigger.on`'s edge fires its action on the box, no host round-trip."""
-        t = _native.MediusClipTrigger(
-            trigger.on._c,
-            int(_enum(trigger.edge, Edge, "edge")),
-            int(_enum(trigger.action, ClipAction, "action")),
-            1 if trigger.consume else 0,
-        )
-        check(self._call(_native.lib.medius_clip_bind, t))
+        """Add or overwrite a trigger, keyed by its source, edge and level's sign: its action runs on
+        the box with no host round trip.
 
-    def unbind(self, usage: Usage, edge: Edge):
-        """Remove the input trigger on `usage`'s `edge`."""
-        edge = _enum(edge, Edge, "edge")
-        check(self._call(_native.lib.medius_clip_unbind, usage._c, int(edge)))
+        A trigger the box would refuse raises `ClipTriggerError` before anything is sent, and the
+        message says why:
+
+        - a number with no `level`, or a `level` on a usage or bus event;
+        - `consume` on a bus event;
+        - `once_per_run` on anything but a mouse axis.
+
+        The box holds up to `CLIP_TRIG_MAX`; `Device.query_clip_triggers` reads them back.
+        """
+        check(self._call(_native.lib.medius_clip_bind, clip_trigger_to_c(trigger)))
+
+    def unbind(self, on: Union[ClipSource, Usage], edge: Edge, level: int = 0):
+        """Remove the trigger on `on`'s `edge`; for a number, on both sides of 0. With a `level`, remove
+        only the one on that side of 0. `on` is anything `ClipTrigger` takes."""
+        on, edge = _as_clip_source(on)._c, int(_enum(edge, Edge, "edge"))
+        if level:
+            level = _i32(level, "level")
+            check(self._call(_native.lib.medius_clip_unbind_past, on, edge, level))
+        else:
+            check(self._call(_native.lib.medius_clip_unbind, on, edge))
 
     def bind_packet(self, trigger: ClipPacketTrigger):
         """Add or overwrite a packet trigger: a matching packet fires its action on the box's next
@@ -238,7 +341,7 @@ class ClipHandle(Handle):
         check(self._call(_native.lib.medius_clip_unbind_packet, ctypes.byref(c)))
 
     def clear_triggers(self):
-        """Remove every input and packet trigger."""
+        """Remove every trigger, of both kinds."""
         check(self._call(_native.lib.medius_clip_clear_triggers))
 
     def start(self):
@@ -246,7 +349,9 @@ class ClipHandle(Handle):
         check(self._call(_native.lib.medius_clip_start))
 
     def stop(self):
-        """Stop, flush a streaming clip (rewind a retained one), release held input and the clip auto-lock."""
+        """Stop, flush a streaming clip (rewind a retained one) and release the clip auto-lock. Each
+        control the clip drove goes back to what `Device` last asked for, as it does when a clip
+        ends."""
         check(self._call(_native.lib.medius_clip_stop))
 
     def pause(self):
@@ -287,7 +392,7 @@ class ClipHandle(Handle):
         return clip_status_from_c(out)
 
     def query_config(self) -> ClipSettings:
-        """The clip configuration: autolock, loop, retain, finalized, and both trigger kinds."""
+        """The clip configuration: autolock, loop, retain, finalized and packet triggers."""
         out = _native.MediusClipSettings()
         check(self._call(_native.lib.medius_clip_query_config, ctypes.byref(out)))
         return clip_settings_from_c(out)

@@ -7,11 +7,12 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::protocol::FrameType;
-use crate::protocol::command::{catch_payload, rewrite_payload, transform_payload};
+use crate::protocol::command::rewrite_payload;
 
+use super::catch::{CatchReg, entry_payload};
 use super::correlation::PendingEntry;
 use super::counters::Counters;
-use super::reconcile::DesiredState;
+use super::reconcile::{DesiredState, send_let_gos};
 use super::restart::{self, Cause, Outcome, Pending, RestartWatch};
 use super::slot::TransportSlot;
 use super::write_frame;
@@ -24,7 +25,8 @@ pub(crate) struct KeepaliveCtx {
     pub(crate) seq: Arc<AtomicU8>,
     pub(crate) counters: Arc<Counters>,
     pub(crate) desired: Arc<Mutex<DesiredState>>,
-    // The same lock subscribe and unsubscribe commit under.
+    pub(crate) events: Arc<Mutex<CatchReg>>,
+    // The lock each change to `desired` commits under.
     pub(crate) catch_lock: Arc<Mutex<()>>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) cadence: Duration,
@@ -84,6 +86,21 @@ fn keepalive_loop(ctx: KeepaliveCtx) {
             continue;
         }
         tick_at = now + ctx.cadence;
+        let send = |ty: FrameType, payload: &[u8]| {
+            let seq = ctx.seq.fetch_add(1, Ordering::Relaxed);
+            write_frame(
+                &ctx.transport,
+                &ctx.write_lock,
+                &ctx.counters,
+                seq,
+                ty,
+                payload,
+            )
+        };
+        if ctx.desired.lock().owes_let_gos() {
+            let _serial = ctx.catch_lock.lock();
+            let _ = send_let_gos(&ctx.desired, send);
+        }
         if idle {
             continue;
         }
@@ -104,24 +121,10 @@ fn keepalive_loop(ctx: KeepaliveCtx) {
             (d.catch(), d.held_rewrites(), d.held_transforms())
         };
         for f in catch.values() {
-            let seq = ctx.seq.fetch_add(1, Ordering::Relaxed);
-            let (class, id) = f.wire();
-            let _ = write_frame(
-                &ctx.transport,
-                &ctx.write_lock,
-                &ctx.counters,
-                seq,
-                FrameType::Catch,
-                &catch_payload(class, id, f.direction().as_u8(), 1, f.capture().as_u8()),
-            );
+            let _ = send(FrameType::Catch, &entry_payload(f, 1));
         }
         for r in rewrites {
-            let seq = ctx.seq.fetch_add(1, Ordering::Relaxed);
-            let _ = write_frame(
-                &ctx.transport,
-                &ctx.write_lock,
-                &ctx.counters,
-                seq,
+            let _ = send(
                 FrameType::Rewrite,
                 &rewrite_payload(
                     r.class,
@@ -136,16 +139,8 @@ fn keepalive_loop(ctx: KeepaliveCtx) {
                 ),
             );
         }
-        for t in transforms {
-            let seq = ctx.seq.fetch_add(1, Ordering::Relaxed);
-            let _ = write_frame(
-                &ctx.transport,
-                &ctx.write_lock,
-                &ctx.counters,
-                seq,
-                FrameType::Transform,
-                &transform_payload(t.op, t.sclass, t.sid, t.dclass, t.did, 1),
-            );
+        for payload in transforms {
+            let _ = send(FrameType::Transform, &payload);
         }
     }
 }

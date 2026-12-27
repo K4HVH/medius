@@ -1,14 +1,19 @@
 //! Buffered clip playback: the opaque clip frame, entry builder and handle, and their functions.
 
-use medius::{ClipBuilder, ClipFrame, ClipHandle};
+use medius::{ClipBuilder, ClipFrame, ClipHandle, Motion};
 
 use crate::convert::{
-    action_from_c, clip_action_from_c, clip_packet_trigger_from_c, clip_packet_unbind_from_c,
-    clip_settings_to_c, clip_status_to_c, edge_from_c, input_to_medius, opt_slice, setup_from_c,
+    action_from_c, clip_packet_trigger_from_c, clip_packet_unbind_from_c, clip_settings_to_c,
+    clip_source_from_c, clip_status_to_c, clip_trigger_from_c, edge_from_c, input_to_medius,
+    motion_from_c, opt_slice, output_target_from_c, output_value_from_c, setup_from_c,
 };
 use crate::ctypes::*;
 use crate::device::MediusDevice;
 use crate::error::{MediusStatus, clear_error, fail, guard, guard_status, record, status_of};
+use crate::helpers::{
+    medius_motion_accel, medius_motion_finger, medius_motion_gyro, medius_motion_stick,
+    medius_motion_trigger,
+};
 
 /// An opaque clip frame: everything the box does on one tick.
 pub struct MediusClipFrame {
@@ -128,7 +133,7 @@ pub unsafe extern "C" fn medius_clip_frame_edge(
     frame_edge(f, usage, action)
 }
 
-/// Add an edge pressing a usage (button, key, or media).
+/// Add an edge pressing a usage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_frame_press(
     f: *mut MediusClipFrame,
@@ -176,6 +181,116 @@ pub unsafe extern "C" fn medius_clip_frame_raw(
         return fail(MediusStatus::ErrInvalidArg, "null bytes with len > 0");
     };
     with_frame(f, |cf| cf.raw(ep_num, dir, slice))
+}
+
+fn frame_motion(f: *mut MediusClipFrame, motion: MediusMotion) -> MediusStatus {
+    let Some(m) = motion_from_c(motion) else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid stick, trigger or finger",
+        );
+    };
+    with_frame(f, |cf| pad_move(cf, m))
+}
+
+fn pad_move(f: ClipFrame, motion: Motion) -> ClipFrame {
+    match motion {
+        Motion::Stick { stick, x, y } => f.move_stick(stick, x, y),
+        Motion::Trigger { trigger, value } => f.move_trigger(trigger, value),
+        Motion::Gyro { x, y, z } => f.move_gyro(x, y, z),
+        Motion::Accel { x, y, z } => f.move_accel(x, y, z),
+        Motion::Finger { finger, x, y } => f.move_finger(finger, x, y),
+        Motion::Cursor { .. } | Motion::Wheel(_) | Motion::Pan(_) => f,
+    }
+}
+
+/// Move a stick from this frame on, as `medius_device_move_stick_now` does. When the clip ends or stops, each
+/// control it moved goes back to what the `medius_device_move_*` calls last set. `medius_clip_append`
+/// refuses a frame with more than `MEDIUS_CLIP_MOVES_MAX` controller moves
+/// (`MEDIUS_STATUS_ERR_CLIP_FRAME_COUNT`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_frame_move_stick(
+    f: *mut MediusClipFrame,
+    stick: u8,
+    x: i32,
+    y: i32,
+) -> MediusStatus {
+    frame_motion(f, medius_motion_stick(stick, x, y))
+}
+
+/// Move a trigger, as `medius_device_move_trigger_now` does (see `medius_clip_frame_move_stick`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_frame_move_trigger(
+    f: *mut MediusClipFrame,
+    trigger: u8,
+    value: i32,
+) -> MediusStatus {
+    frame_motion(f, medius_motion_trigger(trigger, value))
+}
+
+/// Move the gyro, as `medius_device_move_gyro_now` does (see `medius_clip_frame_move_stick`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_frame_move_gyro(
+    f: *mut MediusClipFrame,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    frame_motion(f, medius_motion_gyro(x, y, z))
+}
+
+/// Move the accelerometer, as `medius_device_move_accel_now` does (see `medius_clip_frame_move_stick`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_frame_move_accel(
+    f: *mut MediusClipFrame,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    frame_motion(f, medius_motion_accel(x, y, z))
+}
+
+/// Move an injected finger, as `medius_device_move_finger_now` does (see `medius_clip_frame_move_stick`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_frame_move_finger(
+    f: *mut MediusClipFrame,
+    finger: u8,
+    x: u16,
+    y: u16,
+) -> MediusStatus {
+    frame_motion(f, medius_motion_finger(finger, x, y))
+}
+
+/// Set an output from this frame on, as `medius_device_output` does. When the clip ends or stops, it goes
+/// back to what `medius_device_output` last set, or to the PC's value. `medius_clip_append` checks the
+/// value, and refuses a frame with more than `MEDIUS_CLIP_OUTPUTS_MAX` outputs
+/// (`MEDIUS_STATUS_ERR_CLIP_FRAME_COUNT`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_frame_output(
+    f: *mut MediusClipFrame,
+    target: MediusOutputTarget,
+    value: MediusOutputValue,
+) -> MediusStatus {
+    let (Some(target), Some(value)) = (output_target_from_c(target), output_value_from_c(value))
+    else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid output target or value",
+        );
+    };
+    with_frame(f, |cf| cf.output(target, value))
+}
+
+/// Give an output back to the PC, as `medius_device_release_output` does.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_frame_release_output(
+    f: *mut MediusClipFrame,
+    target: MediusOutputTarget,
+) -> MediusStatus {
+    let Some(target) = output_target_from_c(target) else {
+        return fail(MediusStatus::ErrInvalidArg, "invalid output target");
+    };
+    with_frame(f, |cf| cf.release(target))
 }
 
 /// Add a control transfer as `medius_device_transfer` runs one, with a 4 s timeout.
@@ -307,7 +422,7 @@ fn builder_edge(
     })
 }
 
-/// A frame pressing a usage (button, key, or media).
+/// A frame pressing a usage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_builder_press(
     b: *mut MediusClipBuilder,
@@ -346,6 +461,105 @@ pub unsafe extern "C" fn medius_clip_builder_edge(
         return fail(MediusStatus::ErrInvalidArg, "invalid clip edge action");
     };
     builder_edge(b, usage, action)
+}
+
+fn builder_motion(b: *mut MediusClipBuilder, motion: MediusMotion) -> MediusStatus {
+    let Some(m) = motion_from_c(motion) else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid stick, trigger or finger",
+        );
+    };
+    with_builder(b, |cb| {
+        cb.frame(pad_move(ClipFrame::new(), m));
+    })
+}
+
+/// A frame moving a stick (see `medius_clip_frame_move_stick`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_builder_move_stick(
+    b: *mut MediusClipBuilder,
+    stick: u8,
+    x: i32,
+    y: i32,
+) -> MediusStatus {
+    builder_motion(b, medius_motion_stick(stick, x, y))
+}
+
+/// A frame moving a trigger (see `medius_clip_frame_move_trigger`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_builder_move_trigger(
+    b: *mut MediusClipBuilder,
+    trigger: u8,
+    value: i32,
+) -> MediusStatus {
+    builder_motion(b, medius_motion_trigger(trigger, value))
+}
+
+/// A frame moving the gyro (see `medius_clip_frame_move_gyro`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_builder_move_gyro(
+    b: *mut MediusClipBuilder,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    builder_motion(b, medius_motion_gyro(x, y, z))
+}
+
+/// A frame moving the accelerometer (see `medius_clip_frame_move_accel`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_builder_move_accel(
+    b: *mut MediusClipBuilder,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> MediusStatus {
+    builder_motion(b, medius_motion_accel(x, y, z))
+}
+
+/// A frame moving an injected finger (see `medius_clip_frame_move_finger`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_builder_move_finger(
+    b: *mut MediusClipBuilder,
+    finger: u8,
+    x: u16,
+    y: u16,
+) -> MediusStatus {
+    builder_motion(b, medius_motion_finger(finger, x, y))
+}
+
+/// A frame setting one output (see `medius_clip_frame_output`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_builder_output(
+    b: *mut MediusClipBuilder,
+    target: MediusOutputTarget,
+    value: MediusOutputValue,
+) -> MediusStatus {
+    let (Some(target), Some(value)) = (output_target_from_c(target), output_value_from_c(value))
+    else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid output target or value",
+        );
+    };
+    with_builder(b, |cb| {
+        cb.output(target, value);
+    })
+}
+
+/// A frame giving one output back to the PC (see `medius_clip_frame_release_output`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_builder_release_output(
+    b: *mut MediusClipBuilder,
+    target: MediusOutputTarget,
+) -> MediusStatus {
+    let Some(target) = output_target_from_c(target) else {
+        return fail(MediusStatus::ErrInvalidArg, "invalid output target");
+    };
+    with_builder(b, |cb| {
+        cb.release(target);
+    })
 }
 
 /// A frame carrying one raw report (see `medius_clip_frame_raw`).
@@ -447,28 +661,20 @@ pub unsafe extern "C" fn medius_clip_append(
     })
 }
 
-/// Set the autolock scope: the input groups `scope` points at (NULL / 0 = none). Set before the first
-/// append. Each entry takes a `MEDIUS_BLANKET_*` constant; any other value is
-/// `MEDIUS_STATUS_ERR_INVALID_ARG`.
+/// Set the autolock scope: the groups the box locks while the clip plays, a bit `1 << MEDIUS_BLANKET_*` each
+/// (0 = none). The box reads it as playback starts. A bit no group has gives `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_set_autolock(
     clip: *mut MediusClip,
-    scope: *const u8,
-    scope_len: usize,
+    scope: u16,
 ) -> MediusStatus {
     guard_status(|| {
         if clip.is_null() {
             return fail(MediusStatus::ErrInvalidArg, "null clip handle");
         }
-        let mut groups: Vec<medius::Blanket> = Vec::new();
-        if !scope.is_null() {
-            for i in 0..scope_len {
-                let Some(b) = crate::convert::blanket_from_c(unsafe { *scope.add(i) }) else {
-                    return fail(MediusStatus::ErrInvalidArg, "invalid blanket group");
-                };
-                groups.push(b);
-            }
-        }
+        let Some(groups) = crate::convert::blankets_from_bits(scope) else {
+            return fail(MediusStatus::ErrInvalidArg, "invalid blanket group");
+        };
         status_of(unsafe { &(*clip).inner }.set_autolock(&groups))
     })
 }
@@ -492,45 +698,65 @@ pub unsafe extern "C" fn medius_clip_set_ride(clip: *mut MediusClip, on: u8) -> 
     with_clip(clip, |c| c.set_ride(on != 0))
 }
 
-/// Add or overwrite an input trigger. `trigger.edge` takes a `MEDIUS_EDGE_*` constant and
-/// `trigger.action` a `MEDIUS_CLIP_ACTION_*` one; any other value is
-/// `MEDIUS_STATUS_ERR_INVALID_ARG`.
+/// Add or overwrite a trigger, keyed by its source, edge and level's sign. A kind, edge or action no
+/// constant names, or an id its kind lacks, is `MEDIUS_STATUS_ERR_INVALID_ARG`.
+///
+/// A trigger the box would refuse gives `MEDIUS_STATUS_ERR_CLIP_TRIGGER` before anything is sent, and
+/// `medius_last_error_message` says why:
+///
+/// - a number with no `level`, or a `level` on a usage or bus event;
+/// - `consume` on a bus event;
+/// - `once_per_run` on anything but a mouse axis.
+///
+/// The box holds up to `MEDIUS_CLIP_TRIG_MAX`; `medius_device_query_clip_triggers` reads them back.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_bind(
     clip: *mut MediusClip,
     trigger: MediusClipTrigger,
 ) -> MediusStatus {
-    let (Some(on), Some(edge), Some(action)) = (
-        input_to_medius(trigger.on),
-        edge_from_c(trigger.edge),
-        clip_action_from_c(trigger.action),
-    ) else {
+    let Some(t) = clip_trigger_from_c(&trigger) else {
         return fail(MediusStatus::ErrInvalidArg, "invalid clip trigger");
-    };
-    let t = medius::ClipTrigger {
-        on,
-        edge,
-        action,
-        consume: trigger.consume != 0,
     };
     with_clip(clip, |c| c.bind(t))
 }
 
-/// Remove the input trigger on `usage`'s `edge`. `edge` takes a `MEDIUS_EDGE_*` constant; any other
-/// value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
+fn unbind(
+    clip: *mut MediusClip,
+    on: MediusClipSource,
+    edge: u8,
+    f: impl FnOnce(&ClipHandle, medius::ClipSource, medius::Edge) -> Result<(), medius::Error>,
+) -> MediusStatus {
+    let (Some(on), Some(edge)) = (clip_source_from_c(on), edge_from_c(edge)) else {
+        return fail(
+            MediusStatus::ErrInvalidArg,
+            "invalid clip trigger source or edge",
+        );
+    };
+    with_clip(clip, |c| f(c, on, edge))
+}
+
+/// Remove the trigger on `on`'s `edge`; for a number, on both sides of 0. `edge` takes a `MEDIUS_EDGE_*`
+/// constant; any other value is `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_unbind(
     clip: *mut MediusClip,
-    usage: MediusUsage,
+    on: MediusClipSource,
     edge: u8,
 ) -> MediusStatus {
-    let (Some(u), Some(edge)) = (input_to_medius(usage), edge_from_c(edge)) else {
-        return fail(
-            MediusStatus::ErrInvalidArg,
-            "invalid clip trigger usage or edge",
-        );
-    };
-    with_clip(clip, |c| c.unbind(u, edge))
+    unbind(clip, on, edge, |c, on, edge| c.unbind(on, edge))
+}
+
+/// Remove the trigger on a number's `edge` on `level`'s side of 0, and leave the one on the other side.
+/// Otherwise as `medius_clip_unbind`. A `level` of 0 for a number, or any other for a usage or bus event, is
+/// `MEDIUS_STATUS_ERR_CLIP_TRIGGER`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn medius_clip_unbind_past(
+    clip: *mut MediusClip,
+    on: MediusClipSource,
+    edge: u8,
+    level: i32,
+) -> MediusStatus {
+    unbind(clip, on, edge, |c, on, edge| c.unbind_past(on, edge, level))
 }
 
 fn with_packet_trigger(
@@ -601,7 +827,7 @@ pub unsafe extern "C" fn medius_clip_unbind_packet(
     })
 }
 
-/// Remove every input and packet trigger.
+/// Remove every trigger of both kinds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_clear_triggers(clip: *mut MediusClip) -> MediusStatus {
     with_clip(clip, |c| c.clear_triggers())
@@ -613,7 +839,9 @@ pub unsafe extern "C" fn medius_clip_start(clip: *mut MediusClip) -> MediusStatu
     with_clip(clip, |c| c.start())
 }
 
-/// Stop, flush a streaming clip (rewind a retained one), release held input and the clip auto-lock.
+/// Stop, flush a streaming clip (rewind a retained one) and release the clip auto-lock. Each control the
+/// clip pressed, moved or set goes back to what `medius_device_inject`, the `medius_device_move_*` calls and
+/// `medius_device_output` last asked for, as it does when a clip ends.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_stop(clip: *mut MediusClip) -> MediusStatus {
     with_clip(clip, |c| c.stop())
@@ -689,7 +917,7 @@ pub unsafe extern "C" fn medius_clip_query_status(
     })
 }
 
-/// Query the clip configuration: autolock scope, loop/retain, finalized, and both trigger kinds.
+/// Query the clip configuration: autolock scope, loop/retain, finalized, and packet triggers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_clip_query_config(
     clip: *mut MediusClip,

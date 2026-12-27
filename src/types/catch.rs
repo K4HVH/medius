@@ -3,16 +3,18 @@
 use crate::protocol::opcode::{
     CATCH_CLS_ANY, CATCH_CLS_AXIS, CATCH_CLS_BTN, CATCH_CLS_BUS, CATCH_CLS_CLIP_XFER,
     CATCH_CLS_CONTROL, CATCH_CLS_EMIT, CATCH_CLS_HID_IN, CATCH_CLS_HID_OUT, CATCH_CLS_KEY,
-    CATCH_CLS_MEDIA, CATCH_CLS_VEND_BULK, CATCH_CLS_VEND_INTR, CATCH_ID_ANY,
+    CATCH_CLS_MEDIA, CATCH_CLS_VEND_BULK, CATCH_CLS_VEND_INTR, CATCH_ID_ANY, CLS_KEY_LIGHT,
+    CLS_PAD_AXIS, CLS_PAD_BTN, CLS_PAD_MOTION, CLS_PAD_OUT, CLS_PAD_TOUCH,
 };
-use crate::types::{Axis, Class, ClockEstimate, Direction, Usage};
+use crate::types::{Axis, Class, ClockEstimate, Direction, PadAxis, PadMotion, PadOutput, Usage};
 
 /// Class a [`CatchFilter`] addresses.
 ///
-/// Classes 0-3 are `LOCK`'s classes at the same byte values. Classes 4-11 are the byte-oriented
-/// traffic the box relays; [`TrafficClass`] is that half alone. If the real device STALLs an
-/// interrupt or bulk IN endpoint, that endpoint's [`HidIn`](Self::HidIn) or vendor IN events stop
-/// until the game PC clears the halt. The box relays the STALL to the PC and never clears it.
+/// Classes 0-3 and 12-16 are `LOCK`'s classes at the same byte values, and 17 is `OUTPUT`'s. Classes
+/// 4-11 are the byte-oriented traffic the box relays; [`TrafficClass`] is that part alone. If the real device
+/// STALLs an interrupt or bulk IN endpoint, that endpoint's [`HidIn`](Self::HidIn) or vendor IN
+/// events stop until the game PC clears the halt. The box relays the STALL to the PC and never
+/// clears it.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CatchClass {
@@ -47,6 +49,20 @@ pub enum CatchClass {
     /// Control transfer a clip ran against the real device
     /// ([`ClipFrame::transfer`](crate::ClipFrame::transfer)); `id` is the endpoint number (0 = EP0).
     ClipTransfer = CATCH_CLS_CLIP_XFER,
+    /// Controller button; `id` is a [`PadButton`](crate::PadButton).
+    PadButton = CLS_PAD_BTN,
+    /// Controller stick axis or trigger; `id` is a [`PadAxis`]. An event carries all six.
+    PadAxis = CLS_PAD_AXIS,
+    /// Controller gyro or accelerometer axis; `id` is a [`PadMotion`]. An event
+    /// carries all six, on every native report with motion.
+    PadMotion = CLS_PAD_MOTION,
+    /// Finger on a controller's touchpad, its contact and its position; `id` is a
+    /// [`PadTouch`](crate::PadTouch).
+    PadTouch = CLS_PAD_TOUCH,
+    /// Anything the PC sends the controller; `id` is a [`PadOutput`].
+    PadOutput = CLS_PAD_OUT,
+    /// Light on a keyboard, which the PC turns on and off; `id` is its LED usage.
+    KeyLight = CLS_KEY_LIGHT,
 }
 
 impl CatchClass {
@@ -70,29 +86,40 @@ impl CatchClass {
             CATCH_CLS_EMIT => CatchClass::Emit,
             CATCH_CLS_BUS => CatchClass::Bus,
             CATCH_CLS_CLIP_XFER => CatchClass::ClipTransfer,
+            CLS_PAD_BTN => CatchClass::PadButton,
+            CLS_PAD_AXIS => CatchClass::PadAxis,
+            CLS_PAD_MOTION => CatchClass::PadMotion,
+            CLS_PAD_TOUCH => CatchClass::PadTouch,
+            CLS_PAD_OUT => CatchClass::PadOutput,
+            CLS_KEY_LIGHT => CatchClass::KeyLight,
             _ => return None,
         })
     }
 
-    /// Whether this is a parsed-input class (button, key, media, axis). These arrive decoded with no
-    /// packet, so a [`Capture`] means nothing on them.
+    /// Whether this is a parsed-input class: button, key, media, axis, or a controller's buttons, axes,
+    /// motion and fingers. These arrive decoded with no packet, so a [`Capture`] means nothing on them.
     pub fn is_input(self) -> bool {
-        matches!(
-            self,
-            CatchClass::Button | CatchClass::Key | CatchClass::Media | CatchClass::Axis
-        )
+        !self.is_traffic() && !matches!(self, CatchClass::PadOutput | CatchClass::KeyLight)
     }
 
     /// Whether this is one of the eight traffic classes.
     pub fn is_traffic(self) -> bool {
-        !self.is_input()
+        TrafficClass::try_from(self).is_ok()
     }
 
     /// How this class reads a [`Direction`].
     pub fn direction_meaning(self) -> DirectionMeaning {
         match self {
-            CatchClass::Button | CatchClass::Key | CatchClass::Media => DirectionMeaning::Edge,
-            CatchClass::Axis => DirectionMeaning::Sign,
+            CatchClass::Button
+            | CatchClass::Key
+            | CatchClass::Media
+            | CatchClass::PadButton
+            | CatchClass::PadTouch
+            | CatchClass::KeyLight => DirectionMeaning::Edge,
+            CatchClass::Axis
+            | CatchClass::PadAxis
+            | CatchClass::PadMotion
+            | CatchClass::PadOutput => DirectionMeaning::Sign,
             _ => DirectionMeaning::Flow,
         }
     }
@@ -103,14 +130,13 @@ impl CatchClass {
 pub enum DirectionMeaning {
     /// [`Direction::PRESS`] or [`Direction::RELEASE`].
     Edge,
-    /// Sign of a relative delta.
+    /// Sign of a mouse axis's delta, or the side of 0 a controller's value is on.
     Sign,
     /// [`Direction::IN`] or [`Direction::OUT`].
     Flow,
 }
 
-/// Byte-oriented half of the catch address space, so a traffic constructor cannot take an input
-/// class.
+/// Byte-oriented part of the catch address space, so a traffic constructor cannot take any other class.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TrafficClass {
@@ -173,7 +199,7 @@ impl From<TrafficClass> for CatchClass {
 impl TryFrom<CatchClass> for TrafficClass {
     type Error = CatchClass;
 
-    /// The traffic class, or the input class back as the error.
+    /// The traffic class, or any other class back as the error.
     fn try_from(c: CatchClass) -> Result<TrafficClass, CatchClass> {
         Ok(match c {
             CatchClass::HidIn => TrafficClass::HidIn,
@@ -184,7 +210,7 @@ impl TryFrom<CatchClass> for TrafficClass {
             CatchClass::Emit => TrafficClass::Emit,
             CatchClass::Bus => TrafficClass::Bus,
             CatchClass::ClipTransfer => TrafficClass::ClipTransfer,
-            input => return Err(input),
+            other => return Err(other),
         })
     }
 }
@@ -195,6 +221,9 @@ impl From<Class> for CatchClass {
             Class::Button => CatchClass::Button,
             Class::Key => CatchClass::Key,
             Class::Media => CatchClass::Media,
+            Class::PadButton => CatchClass::PadButton,
+            Class::PadTouch => CatchClass::PadTouch,
+            Class::KeyLight => CatchClass::KeyLight,
         }
     }
 }
@@ -253,12 +282,16 @@ pub(crate) struct FilterKey {
 /// The input constructors take what [`Device::lock`](crate::Device::lock) takes.
 ///
 /// ```no_run
-/// # use medius::{Axis, Capture, CatchFilter, Class, Key, TrafficClass};
+/// # use medius::{Axis, Capture, CatchFilter, Class, Key, PadMotor, PadTouch, TrafficClass};
 /// CatchFilter::watch(Key::A);                    // one key, both edges
 /// CatchFilter::watch(Key::A).on_press();         // one key, the press edge
 /// CatchFilter::watch_class(Class::Key);          // every key and modifier
 /// CatchFilter::watch_axis(Axis::X);              // one axis
-/// CatchFilter::all_input();                      // buttons, keys, media, axes
+/// CatchFilter::all_input();                      // everything the user does
+///
+/// CatchFilter::watch(PadTouch::First);           // one finger: contact and position
+/// CatchFilter::watch_pad_axes();                 // sticks and triggers
+/// CatchFilter::watch_pad_output(PadMotor::Low);  // what the PC sends one motor
 ///
 /// CatchFilter::traffic_class(TrafficClass::HidIn);
 /// CatchFilter::traffic(TrafficClass::VendorBulk, 3).with_capture(Capture::First(16));
@@ -277,7 +310,8 @@ pub struct CatchFilter {
 }
 
 impl CatchFilter {
-    /// One button, key or media usage.
+    /// One button, key, media usage, controller button, finger or keyboard light. A finger's events carry
+    /// its position as well as its contact.
     pub fn watch(usage: impl Into<Usage>) -> CatchFilter {
         let u = usage.into();
         CatchFilter::exact(CatchClass::from(u.class), u.id)
@@ -298,14 +332,48 @@ impl CatchFilter {
         CatchFilter::blanket(CatchClass::Axis)
     }
 
-    /// All four input classes: everything
+    /// One stick axis or trigger of a controller.
+    pub fn watch_pad_axis(axis: PadAxis) -> CatchFilter {
+        CatchFilter::exact(CatchClass::PadAxis, axis.as_u16())
+    }
+
+    /// Every stick axis and trigger of a controller.
+    pub fn watch_pad_axes() -> CatchFilter {
+        CatchFilter::blanket(CatchClass::PadAxis)
+    }
+
+    /// One gyro or accelerometer axis of a controller, on every native report that carries motion.
+    pub fn watch_pad_motion(axis: PadMotion) -> CatchFilter {
+        CatchFilter::exact(CatchClass::PadMotion, axis.as_u16())
+    }
+
+    /// A controller's whole gyro and accelerometer, on every native report that carries them.
+    pub fn watch_pad_motions() -> CatchFilter {
+        CatchFilter::blanket(CatchClass::PadMotion)
+    }
+
+    /// One thing the PC sends a controller: a motor, haptic, trigger effect or light.
+    pub fn watch_pad_output(output: impl Into<PadOutput>) -> CatchFilter {
+        CatchFilter::exact(CatchClass::PadOutput, output.into().as_u16())
+    }
+
+    /// Everything the PC sends a controller.
+    pub fn watch_pad_outputs() -> CatchFilter {
+        CatchFilter::blanket(CatchClass::PadOutput)
+    }
+
+    /// All eight input classes: everything
     /// [`Device::input_events`](crate::Device::input_events) can report.
-    pub fn all_input() -> [CatchFilter; 4] {
+    pub fn all_input() -> [CatchFilter; 8] {
         [
             CatchFilter::watch_class(Class::Button),
             CatchFilter::watch_class(Class::Key),
             CatchFilter::watch_class(Class::Media),
             CatchFilter::watch_axes(),
+            CatchFilter::watch_class(Class::PadButton),
+            CatchFilter::watch_pad_axes(),
+            CatchFilter::watch_pad_motions(),
+            CatchFilter::watch_class(Class::PadTouch),
         ]
     }
 
@@ -351,6 +419,9 @@ impl CatchFilter {
     }
 
     /// Restrict to one direction, sign or edge.
+    ///
+    /// On a stick, trigger, motion axis or output, `Positive` takes each event with the value above 0, and
+    /// the one that takes it back to 0 or below. `Negative` is the same below 0.
     pub fn with_direction(mut self, direction: Direction) -> CatchFilter {
         self.direction = direction;
         self
@@ -376,7 +447,7 @@ impl CatchFilter {
         self.with_direction(Direction::OUT)
     }
 
-    /// How much of each packet to keep. Traffic classes only; an input class with a capture is
+    /// How much of each packet to keep. Traffic classes only; any other class with a capture is
     /// refused when the subscription is sent.
     pub fn with_capture(mut self, capture: Capture) -> CatchFilter {
         self.capture = capture.bytes().map_or(Capture::Whole, Capture::First);
@@ -403,13 +474,13 @@ impl CatchFilter {
         self.capture
     }
 
-    /// Whether two filters name the same box table entry, whatever their captures.
+    /// Whether two filters have one class, id and direction, whatever their captures.
     pub fn same_address(self, other: CatchFilter) -> bool {
         self.key() == other.key()
     }
 
     pub(crate) fn capture_is_meaningful(self) -> bool {
-        self.capture == Capture::Whole || !self.class.is_some_and(CatchClass::is_input)
+        self.capture == Capture::Whole || self.class.is_none_or(CatchClass::is_traffic)
     }
 
     pub(crate) fn key(self) -> FilterKey {
@@ -479,7 +550,7 @@ pub struct CatchEntry {
 /// Decoded `RESP(CATCH)` (§4.9): live subscription table, drop counts, inter-chip clock estimate.
 ///
 /// The box holds one table: the union of every subscription in this process, not what any single
-/// [`EventStream`](crate::EventStream) asked for.
+/// [`EventStream`](crate::EventStream) asked for. A filter on a usage has its whole class in the table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CatchState {
     /// The box refused an entry because its table is full.

@@ -2,12 +2,15 @@ use crate::error::{Error, Result};
 use crate::protocol::FrameType;
 use crate::protocol::command::lock_payload;
 use crate::protocol::opcode::{
+    CLS_KEY_LIGHT, CLS_PAD_AXIS, CLS_PAD_BTN, CLS_PAD_MOTION, CLS_PAD_OUT, CLS_PAD_TOUCH,
     LOCK_AXIS_WHEEL, LOCK_AXIS_X, LOCK_AXIS_Y, LOCK_CLS_AXIS, LOCK_CLS_BTN, LOCK_CLS_KEY,
     LOCK_CLS_MEDIA, LOCK_ID_ALL, LOCK_SCALE_BLOCK, LOCK_SCALE_MAX, LOCK_SCALE_MIN, LOCK_SCALE_PASS,
 };
+use crate::types::lock::lock_ids;
 use crate::types::{Axis, Blanket, Direction, LockTarget};
 
 use super::Device;
+use super::inject::validate_usage;
 
 impl Device {
     fn send_lock(&self, class: u8, id: u16, direction: Direction, scale: i16) -> Result<()> {
@@ -18,81 +21,104 @@ impl Device {
                 max: LOCK_SCALE_MAX,
             });
         }
-        // One bit has nothing to reverse.
-        if scale < 0 && class != LOCK_CLS_AXIS {
+        // The box skips the switches of a blanket that can't take the direction or scale, and drops a
+        // frame no control takes, with no reply.
+        let any = |direction, scale| {
+            lock_ids(class, id)
+                .filter_map(|i| LockTarget::from_class_id(class, i))
+                .any(|t| t.kind().takes(direction, scale))
+        };
+        if !any(Direction::Both, scale) {
             return Err(Error::LockScaleUsage { scale, class });
         }
-        let dir = lock_direction(class, direction)?.as_u8();
+        if !any(direction, LOCK_SCALE_PASS) {
+            return Err(Error::RelativeDirection {
+                direction,
+                what: lock_name(class),
+                takes: "Both, Positive or Negative",
+            });
+        }
+        let dir = direction.as_u8();
         // Serialised against recovery re-sends; otherwise a stale lock can land after this one.
         // Recorded before the write so a racing reconnect replays it. Rolled back if the frame was
         // never sent; otherwise the keepalive stays open for a lock nothing applies.
-        let _serial = self.link.reassert_guard();
+        let guard = self.link.state_guard();
         let undo = self
             .link
             .desired()
             .lock()
             .apply_lock((class, id, dir), scale);
-        let sent = self
-            .link
-            .send(FrameType::Lock, &lock_payload(class, id, dir, scale));
+        let payload = lock_payload(class, id, dir, scale);
+        let sent = if undo.unlock {
+            guard.let_go(FrameType::Lock, &payload)
+        } else {
+            guard.set(FrameType::Lock, &payload)
+        };
         if sent.is_err() {
             self.link.desired().lock().restore_lock(undo);
         }
         sent
     }
 
-    /// `LOCK`: weigh native input on a target while host injection still drives it; reverts on
-    /// control-PC silence.
+    /// `LOCK`: weigh a target while host injection still drives it; reverts on control-PC silence.
     ///
-    /// `scale` is the percent of the native value kept on that direction: [`LOCK_SCALE_BLOCK`]
-    /// blocks, [`LOCK_SCALE_PASS`] relays it unchanged, and values above that amplify, up to
-    /// [`LOCK_SCALE_MAX`](crate::LOCK_SCALE_MAX) = 2.55x. [`lock`](Self::lock) is `scale`
-    /// at [`LOCK_SCALE_BLOCK`], and [`unlock`](Self::unlock) is `scale` at [`LOCK_SCALE_PASS`].
+    /// `scale` is the percent kept in that direction: 0 ([`LOCK_SCALE_BLOCK`]) blocks, 100
+    /// ([`LOCK_SCALE_PASS`]) passes, more amplifies, up to [`LOCK_SCALE_MAX`](crate::LOCK_SCALE_MAX), and
+    /// a negative scale reverses what it keeps, down to [`LOCK_SCALE_MIN`](crate::LOCK_SCALE_MIN). The
+    /// result is clamped to what the control holds.
     ///
-    /// Signed down to [`LOCK_SCALE_MIN`](crate::LOCK_SCALE_MIN): a negative scale weighs the native
-    /// value and reverses it (`-100` inverts). The delta's sign picks the slot before the weigh, so
-    /// a `Positive` of `-100` turns rightward motion leftward and leaves leftward motion alone. A
-    /// negative scale is for axes only, else
-    /// [`Error::LockScaleUsage`](crate::Error::LockScaleUsage); a scale outside the range gives
-    /// [`Error::LockScaleRange`](crate::Error::LockScaleRange).
+    /// | Target | What the scale weighs |
+    /// |---|---|
+    /// | button, key, media usage, finger or keyboard light | one edge: `Positive` going down or lit, `Negative` coming up or going dark. <100 blocks it, 100 or more passes it |
+    /// | mouse axis | the counts in each native report |
+    /// | stick, trigger, motion or finger axis | its value |
+    /// | motor, trigger effect or guide light | the level or strength the PC set |
+    /// | haptic | each audio sample the PC sent |
+    /// | colour light | each of red, green and blue |
+    /// | player lights, mute light | <100 turns them off, 100 or more leaves them as the PC set them |
     ///
-    /// A delta takes at most two scales, one for its absolute direction and one for its relative
-    /// direction, and they multiply. With a rightward bearing, a `Negative` of 50 and an `Against`
-    /// of 40 put leftward motion at 20%. A block in either zeroes the product.
+    /// The sign of the value picks the direction, so a `Positive` of `-100` on X turns rightward motion
+    /// left and leaves leftward motion alone. A direction a value never has, such as `Negative` on a
+    /// trigger, weighs nothing. [`Direction::With`] and [`Direction::Against`] are measured against the
+    /// bearing, and weigh nothing until one is live; see [`set_bearing`](Self::set_bearing). An output and a
+    /// finger's position have no bearing.
     ///
-    /// [`Direction::Both`] writes the scale to the two absolute directions and a full pass to the
-    /// two relative ones. Name a relative direction to weigh it.
-    ///
-    /// [`Direction::With`] and [`Direction::Against`] are measured against the bearing and do
-    /// nothing until a bearing is live; see [`set_bearing`](Self::set_bearing). Only an axis has a
-    /// bearing, so a relative direction on a button, key or media usage gives
-    /// [`Error::RelativeDirection`](crate::Error::RelativeDirection) (the box would discard the
-    /// frame). A momentary usage carries one bit: a scale below full pass locks it, and full pass
-    /// or more unlocks it.
-    ///
-    /// A media usage has no edges (it is suppressed whole), so an edge direction on one is sent as
-    /// [`Direction::Both`], and `RESP(LOCKS)` reports it as `Both`.
+    /// A value takes at most two scales, one for its fixed direction and one for its relative direction,
+    /// and they multiply: with a rightward bearing, a `Negative` of 50 and an `Against` of 40 put leftward
+    /// motion at 20%. [`Direction::Both`] writes the scale to the two fixed directions and a full pass to
+    /// the two relative ones.
     ///
     /// ```no_run
-    /// # use medius::{Axis, Device, Direction, Result};
+    /// # use medius::{Axis, Device, Direction, PadAxis, PadMotor, Result};
     /// # fn main() -> Result<()> {
     /// let device = Device::find()?;
     /// device.scale(Axis::X, Direction::Against, 40)?;   // 40% of native motion opposing the injection
     /// device.scale(Axis::X, Direction::With, 130)?;     // 130% of native motion along it
+    /// device.scale(PadAxis::RightX, Direction::Against, 40)?; // the same on a controller's right stick
+    /// device.scale(PadMotor::Low, Direction::Both, 50)?;      // the PC's rumble at half strength
     /// # Ok(()) }
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::LockScaleRange`](crate::Error::LockScaleRange) for a scale past either limit. A button,
+    /// key, media usage, finger or keyboard light has no bearing and nothing to reverse:
+    /// [`Error::RelativeDirection`](crate::Error::RelativeDirection) for `With` or `Against` on one, and
+    /// [`Error::LockScaleUsage`](crate::Error::LockScaleUsage) for a negative scale.
     pub fn scale(
         &self,
         target: impl Into<LockTarget>,
         direction: Direction,
         scale: i16,
     ) -> Result<()> {
-        let (class, id) = LockTarget::class_id(target.into());
+        let target = target.into();
+        validate_target(target)?;
+        let (class, id) = target.class_id();
         self.send_lock(class, id, direction, scale)
     }
 
-    /// `LOCK`: block native input on a target while host injection still drives it; reverts on
-    /// control-PC silence. [`scale`](Self::scale) at [`LOCK_SCALE_BLOCK`].
+    /// `LOCK`: block a target while host injection still drives it; reverts on control-PC silence.
+    /// [`scale`](Self::scale) at [`LOCK_SCALE_BLOCK`].
     pub fn lock(&self, target: impl Into<LockTarget>, direction: Direction) -> Result<()> {
         self.scale(target, direction, LOCK_SCALE_BLOCK)
     }
@@ -121,10 +147,8 @@ impl Device {
         self.scale(axis, direction, scale)
     }
 
-    /// `LOCK` a [`Blanket`] group (X and Y, the wheel, or every button / key / media usage).
-    ///
-    /// [`Blanket::Keys`] honours the direction: `Positive` blocks press edges only, `Negative`
-    /// release edges only.
+    /// `LOCK` a [`Blanket`] group: every control in it, in one direction. On [`Blanket::PadTouch`],
+    /// `With`, `Against` or a negative scale weighs the fingers' positions alone.
     pub fn lock_all(&self, what: Blanket, direction: Direction) -> Result<()> {
         self.blanket(what, direction, LOCK_SCALE_BLOCK)
     }
@@ -142,36 +166,38 @@ impl Device {
     fn blanket(&self, what: Blanket, direction: Direction, scale: i16) -> Result<()> {
         match what {
             Blanket::Aim => {
-                self.send_lock(LOCK_CLS_AXIS, LOCK_AXIS_X, direction, scale)?;
-                self.send_lock(LOCK_CLS_AXIS, LOCK_AXIS_Y, direction, scale)
+                // Y is recorded even if X fails to send, or a reconnect locks it again after an unlock.
+                let x = self.send_lock(LOCK_CLS_AXIS, LOCK_AXIS_X, direction, scale);
+                x.and(self.send_lock(LOCK_CLS_AXIS, LOCK_AXIS_Y, direction, scale))
             }
             Blanket::Wheel => self.send_lock(LOCK_CLS_AXIS, LOCK_AXIS_WHEEL, direction, scale),
             Blanket::Buttons => self.send_lock(LOCK_CLS_BTN, LOCK_ID_ALL, direction, scale),
             Blanket::Keys => self.send_lock(LOCK_CLS_KEY, LOCK_ID_ALL, direction, scale),
             Blanket::Media => self.send_lock(LOCK_CLS_MEDIA, LOCK_ID_ALL, direction, scale),
+            Blanket::PadButtons => self.send_lock(CLS_PAD_BTN, LOCK_ID_ALL, direction, scale),
+            Blanket::PadAxes => self.send_lock(CLS_PAD_AXIS, LOCK_ID_ALL, direction, scale),
+            Blanket::PadMotion => self.send_lock(CLS_PAD_MOTION, LOCK_ID_ALL, direction, scale),
+            Blanket::PadTouch => self.send_lock(CLS_PAD_TOUCH, LOCK_ID_ALL, direction, scale),
+            Blanket::PadOutputs => self.send_lock(CLS_PAD_OUT, LOCK_ID_ALL, direction, scale),
+            Blanket::KeyLights => self.send_lock(CLS_KEY_LIGHT, LOCK_ID_ALL, direction, scale),
         }
     }
 }
 
-// Only an axis has a bearing to be with or against; the box drops a relative direction on any other
-// class with no reply.
-fn lock_direction(class: u8, direction: Direction) -> Result<Direction> {
-    if class == LOCK_CLS_AXIS {
-        return Ok(direction);
+pub(crate) fn validate_target(t: LockTarget) -> Result<()> {
+    match t {
+        LockTarget::Usage(u) => validate_usage(u),
+        _ => Ok(()),
     }
-    if direction.is_relative() {
-        return Err(Error::RelativeDirection {
-            direction,
-            what: match class {
-                LOCK_CLS_BTN => "button lock",
-                LOCK_CLS_KEY => "key lock",
-                _ => "media lock",
-            },
-        });
+}
+
+fn lock_name(class: u8) -> &'static str {
+    match class {
+        LOCK_CLS_BTN => "button lock",
+        LOCK_CLS_KEY => "key lock",
+        LOCK_CLS_MEDIA => "media lock",
+        CLS_PAD_BTN => "controller button lock",
+        CLS_PAD_TOUCH => "finger lock",
+        _ => "keyboard light lock",
     }
-    Ok(if class == LOCK_CLS_MEDIA {
-        Direction::Both
-    } else {
-        direction
-    })
 }

@@ -77,15 +77,18 @@ fn reader_loop(
             seen_generation = generation;
         }
         let current = transport.current();
+        let route = |frame| {
+            route_frame(
+                frame, pending, logs_tx, logs_rx, updates_tx, events, counters, restart, transport,
+            );
+        };
         match current.read(&mut buf) {
-            Ok(0) => {}
             Ok(n) => {
-                decoder.feed(&buf[..n], |frame| {
-                    route_frame(
-                        frame, pending, logs_tx, logs_rx, updates_tx, events, counters, restart,
-                        transport,
-                    );
-                });
+                if n == 0 {
+                    decoder.idle(route);
+                } else {
+                    decoder.feed(&buf[..n], route);
+                }
                 counters.set_crc_drops(decoder.crc_error_count());
             }
             Err(_) => {
@@ -132,9 +135,10 @@ fn route_frame(
             crate::trace::emit_device_log(&line);
             logs::push(logs_tx, logs_rx, line);
         }
-        FrameType::MotionEvent | FrameType::UsageEvent | FrameType::TrafficEvent => {
-            catch::deliver_event(events, frame.ty, &frame.payload)
-        }
+        FrameType::MotionEvent
+        | FrameType::UsageEvent
+        | FrameType::TrafficEvent
+        | FrameType::PadEvent => catch::deliver_event(events, frame.ty, &frame.payload),
         // One acknowledgement covers a window of DATA frames with a rolling SEQ, so the caller
         // matches on the op byte.
         FrameType::UpdateResp => {

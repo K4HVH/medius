@@ -1,47 +1,91 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use crate::device::inject::{validate_inject, validate_table_usage};
 use crate::device::raw::{validate_raw_direction, validate_transfer_data};
 use crate::error::{Error, Result};
 use crate::link::Link;
-use crate::link::reconcile::clip_packet_key;
+use crate::link::reconcile::{clip_packet_key, clip_trigger_key};
 use crate::protocol::command::{
     clip_op_payload, clip_packet_trigger_payload, clip_set_payload, clip_trigger_payload,
+    output_payload,
 };
 use crate::protocol::opcode::{
     CLIP_COND_ANY_CLASS, CLIP_COND_ANY_ID, CLIP_OP_CLEAR, CLIP_OP_FINALIZE, CLIP_OP_PAUSE,
     CLIP_OP_RESTART, CLIP_OP_RESUME, CLIP_OP_START, CLIP_OP_STOP, CLIP_OP_TOGGLE,
-    CLIP_SET_AUTOLOCK, CLIP_SET_LOOP, CLIP_SET_RETAIN, CLIP_SET_RIDE, CLIP_TRIG_F_CONSUME,
-    CLIP_TRIG_F_PRESENT, LOCK_DIR_BOTH, MAX_PAYLOAD, PKT_MATCH_MAX, Q_CLIP,
+    CLIP_SET_AUTOLOCK, CLIP_SET_LOOP, CLIP_SET_RETAIN, CLIP_SET_RIDE, CLIP_TRIG_F_PRESENT,
+    LOCK_DIR_BOTH, MAX_PAYLOAD, PKT_MATCH_MAX, Q_CLIP, Q_CLIP_TRIGGERS,
 };
 use crate::protocol::opcode::{
-    CLIP_F_EDGES, CLIP_F_PAN, CLIP_F_RAW, CLIP_F_WHEEL, CLIP_F_XFER, CLIP_F_XY, CLIP_TAG_GAP,
+    CLIP_F_EDGES, CLIP_F_MOVES, CLIP_F_OUTPUTS, CLIP_F_PAN, CLIP_F_RAW, CLIP_F_WHEEL, CLIP_F_XFER,
+    CLIP_F_XY, CLIP_TAG_GAP,
 };
 use crate::protocol::{FrameType, Resp, parse_resp};
 use crate::types::clip::ClipEntry;
 use crate::types::lock::blanket_scope;
 use crate::types::{
-    Blanket, CLIP_EDGES_MAX, CLIP_ENTRY_MAX, CLIP_RAW_MAX, ClipBuilder, ClipFrame,
-    ClipPacketTrigger, ClipSettings, ClipStatus, ClipTrigger, Direction, Edge, TrafficClass, Usage,
+    Blanket, CLIP_EDGES_MAX, CLIP_ENTRY_MAX, CLIP_MOVES_MAX, CLIP_OUTPUTS_MAX, CLIP_RAW_MAX,
+    ClipBuilder, ClipFrame, ClipPacketTrigger, ClipSettings, ClipSource, ClipStatus, ClipTrigger,
+    Direction, Edge, TrafficClass,
 };
 
 use super::Device;
 
+fn refuse_trigger<T>(reason: &'static str) -> Result<T> {
+    Err(Error::ClipTrigger { reason })
+}
+
+fn validate_trigger_source(on: ClipSource) -> Result<()> {
+    match on {
+        // 0xFFFF is any usage of the class.
+        ClipSource::Usage(u) if u.id != CLIP_COND_ANY_ID => validate_table_usage(u),
+        _ => Ok(()),
+    }
+}
+
+fn validate_trigger_level(on: ClipSource, level: i32) -> Result<()> {
+    match (on.has_level(), level) {
+        (true, 0) => refuse_trigger("on a control with a number needs a level other than 0"),
+        (false, 1..) | (false, ..=-1) => refuse_trigger("on a usage or a bus event takes no level"),
+        _ => Ok(()),
+    }
+}
+
+// What the box requires to hold a trigger. Recording one it refuses would keep the link open for a trigger
+// the box lacks.
+fn validate_trigger(t: &ClipTrigger) -> Result<()> {
+    validate_trigger_source(t.on)?;
+    validate_trigger_level(t.on, t.level)?;
+    if t.consume && matches!(t.on, ClipSource::Bus(_)) {
+        return refuse_trigger("can't hide a bus event");
+    }
+    if t.once_per_run && !matches!(t.on, ClipSource::Axis(_)) {
+        return refuse_trigger("takes once_per_run only on a mouse axis");
+    }
+    Ok(())
+}
+
 // Fields follow the tag in the order below, not the flags' bit order.
 fn encode_frame(f: &ClipFrame, out: &mut Vec<u8>) -> Result<()> {
-    if f.edges.len() > CLIP_EDGES_MAX {
-        return Err(Error::ClipFrameCount {
-            what: "edges",
-            count: f.edges.len(),
-            limit: CLIP_EDGES_MAX,
-        });
+    for (what, count, limit) in [
+        ("edges", f.edges.len(), CLIP_EDGES_MAX),
+        ("raw reports", f.raw.len(), CLIP_RAW_MAX),
+        ("moves", f.moves.len(), CLIP_MOVES_MAX),
+        ("outputs", f.outputs.len(), CLIP_OUTPUTS_MAX),
+    ] {
+        if count > limit {
+            return Err(Error::ClipFrameCount { what, count, limit });
+        }
     }
-    if f.raw.len() > CLIP_RAW_MAX {
-        return Err(Error::ClipFrameCount {
-            what: "raw reports",
-            count: f.raw.len(),
-            limit: CLIP_RAW_MAX,
-        });
+    for &(usage, _) in &f.edges {
+        validate_inject(usage)?;
+    }
+    let mut outputs = Vec::new();
+    for &(target, value) in &f.outputs {
+        target.check()?;
+        let data = value.map(|v| target.data(v)).transpose()?;
+        let (class, id) = target.class_id();
+        outputs.extend(output_payload(class, id, data.as_deref()));
     }
     for item in &f.raw {
         validate_raw_direction(item.direction)?;
@@ -71,6 +115,12 @@ fn encode_frame(f: &ClipFrame, out: &mut Vec<u8>) -> Result<()> {
     }
     if !f.transfers.is_empty() {
         flags |= CLIP_F_XFER;
+    }
+    if !f.moves.is_empty() {
+        flags |= CLIP_F_MOVES;
+    }
+    if !f.outputs.is_empty() {
+        flags |= CLIP_F_OUTPUTS;
     }
     if flags == 0 {
         flags = CLIP_F_XY; // an empty content tick would collide with the gap tag: emit a zero XY tick
@@ -113,6 +163,16 @@ fn encode_frame(f: &ClipFrame, out: &mut Vec<u8>) -> Result<()> {
             out.extend_from_slice(&item.out);
         }
     }
+    if flags & CLIP_F_MOVES != 0 {
+        out.push(f.moves.len() as u8);
+        for motion in &f.moves {
+            out.extend(motion.fields());
+        }
+    }
+    if flags & CLIP_F_OUTPUTS != 0 {
+        out.push(f.outputs.len() as u8);
+        out.extend(outputs);
+    }
     Ok(())
 }
 
@@ -143,15 +203,15 @@ pub(crate) fn encode_chunks(clip: &ClipBuilder, limit: usize) -> Result<Vec<Vec<
 }
 
 // `CLIP_TRIGGER` adding or overwriting `t`.
-pub(crate) fn bind_payload(t: &ClipTrigger) -> [u8; 6] {
+pub(crate) fn bind_payload(t: &ClipTrigger) -> Vec<u8> {
     let (class, id) = t.on.class_id();
-    let consume = if t.consume { CLIP_TRIG_F_CONSUME } else { 0 };
     clip_trigger_payload(
         class,
         id,
         t.edge.as_u8(),
         t.action.as_u8(),
-        CLIP_TRIG_F_PRESENT | consume,
+        CLIP_TRIG_F_PRESENT | t.flags(),
+        t.on.has_level().then_some(t.level),
     )
 }
 
@@ -169,7 +229,7 @@ pub(crate) fn bind_packet_payload(t: &ClipPacketTrigger) -> Vec<u8> {
     )
 }
 
-// Checks the key as the box does on a bind and a removal (clip_ptrig_set in clip_ptrig.h).
+// Checks the key as the box does on a bind and a removal.
 pub(crate) fn validate_packet_key(t: &ClipPacketTrigger) -> Result<()> {
     let refuse = |reason| Err(Error::ClipPacketTrigger { reason });
     if !ClipPacketTrigger::is_surface(t.class) {
@@ -181,6 +241,7 @@ pub(crate) fn validate_packet_key(t: &ClipPacketTrigger) -> Result<()> {
         return Err(Error::RelativeDirection {
             direction: t.direction,
             what: "clip packet trigger",
+            takes: "Both, Positive or Negative",
         });
     }
     if t.match_bytes.len() != t.mask.len() {
@@ -249,23 +310,33 @@ impl Device {
             seq: Arc::new(AtomicU8::new(0)),
         }
     }
+
+    /// `QUERY(CLIP_TRIGGERS)`: the triggers on controls and bus events the box holds, in the order they were
+    /// bound (§4.20). When one report fires several, the box runs them in that order.
+    pub fn query_clip_triggers(&self) -> Result<Vec<ClipTrigger>> {
+        let payload = self.link.query(Q_CLIP_TRIGGERS)?;
+        match parse_resp(&payload) {
+            Some(Resp::ClipTriggers(t)) => Ok(t),
+            _ => Err(Error::NoReply),
+        }
+    }
 }
 
 /// Handle to one box's buffered-clip playback, from [`Device::clip`]. Clones share the
 /// append-sequence counter.
 ///
-/// A trigger runs a clip verb on the box, with no host round trip. One set holds two kinds: an
-/// input trigger ([`bind`](Self::bind)) fires on a button, key or media edge; a packet trigger
-/// ([`bind_packet`](Self::bind_packet)) fires on a packet crossing a traffic surface.
-/// [`clear_triggers`](Self::clear_triggers) removes both; [`query_config`](Self::query_config)
-/// reads both back.
+/// A trigger runs a clip verb on the box, with no host round trip. There are two kinds: one on a control or
+/// a bus event ([`bind`](Self::bind)), read back with
+/// [`query_clip_triggers`](Device::query_clip_triggers), and one on a packet crossing a traffic surface
+/// ([`bind_packet`](Self::bind_packet)), read back with [`query_config`](Self::query_config).
+/// [`clear_triggers`](Self::clear_triggers) removes both.
 ///
 /// The keepalive keeps a loaded clip, a non-default setting and a bound trigger past the box's
-/// silence window. A reconnect re-sends none of these; it keeps what the box still holds. After a
-/// link outage longer than that window the box holds nothing, so reload the clip and its config. A
-/// device-chip restart or a session release counted in [`Stats::session`](crate::Stats::session)
-/// can empty the ring (turning the opt-in off keeps the clip). The crate then re-sends the settings
-/// and triggers, and [`lost`](Self::lost) says to reload the clip.
+/// silence window. A reconnect re-sends none of these; it keeps what the box still holds, less what an
+/// unbind or clear that failed to send let go. After a link outage longer than that window the box holds
+/// nothing, so reload the clip and its config. A device-chip restart or a session release counted in
+/// [`Stats::session`](crate::Stats::session) can empty the ring (turning the opt-in off keeps the clip).
+/// The crate then re-sends the settings and triggers, and [`lost`](Self::lost) says to reload the clip.
 #[derive(Clone, Debug)]
 pub struct ClipHandle {
     link: Link,
@@ -278,23 +349,20 @@ impl ClipHandle {
         &self.link
     }
 
-    fn send_chunk(&self, chunk: &[u8]) -> Result<()> {
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        self.link.send_with_seq(seq, FrameType::ClipAppend, chunk)
-    }
-
     /// Append the builder's entries to the ring, in whole-entry frames each stamped with the next
     /// append-sequence number. Fire-and-forget.
     ///
     /// Every entry is checked before the first frame is sent, so a refusal sends nothing. Refused:
-    /// a [`ClipFrame`](crate::ClipFrame) over its edge or raw-report count, or encoding to more
-    /// than [`CLIP_ENTRY_MAX`](crate::CLIP_ENTRY_MAX); a raw report neither IN nor OUT; a transfer
-    /// whose data doesn't match its setup packet.
+    /// a [`ClipFrame`](crate::ClipFrame) over its edge, raw-report, move or output count, or encoding
+    /// to more than [`CLIP_ENTRY_MAX`](crate::CLIP_ENTRY_MAX); an edge or output that
+    /// [`inject`](Device::inject) or [`output`](Device::output) would refuse; a raw report neither IN nor
+    /// OUT; a transfer whose data doesn't match its setup packet.
     pub fn append(&self, clip: &ClipBuilder) -> Result<()> {
         let chunks = encode_chunks(clip, MAX_PAYLOAD)?;
-        let _serial = self.link.reassert_guard();
+        let guard = self.link.state_guard();
         for chunk in chunks {
-            self.send_chunk(&chunk)?;
+            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+            guard.set_with_seq(seq, FrameType::ClipAppend, &chunk)?;
             self.link.desired().lock().clip_loaded(true);
         }
         Ok(())
@@ -305,65 +373,92 @@ impl ClipHandle {
     }
 
     // Recorded once the frame is sent, under the guard a reconnect holds while reading the clip
-    // back, so a set and a read-back never interleave.
-    fn set(&self, id: u8, value: u8) -> Result<()> {
-        let _serial = self.link.reassert_guard();
-        self.link
-            .send(FrameType::ClipSet, &clip_set_payload(id, value))?;
+    // back, so a set and a read-back never interleave. A value back at its default, an unbind or a
+    // clear is recorded whether it's sent or not.
+    fn set(&self, id: u8, value: u16) -> Result<()> {
+        let guard = self.link.state_guard();
+        let payload = clip_set_payload(id, value);
+        if value == 0 {
+            self.link.desired().lock().clip_setting(id, value);
+            return guard.let_go(FrameType::ClipSet, &payload);
+        }
+        guard.set(FrameType::ClipSet, &payload)?;
         self.link.desired().lock().clip_setting(id, value);
         Ok(())
     }
 
     // --- Scalar settings (`CLIP_SET`). Set `retain` before the first `append`. ---
 
-    /// Auto-lock these native input groups while the clip plays (clip-owned, released on stop).
-    /// Fire-and-forget.
+    /// Auto-lock these groups while the clip plays (clip-owned, released on stop). The box reads the scope
+    /// as playback starts. Fire-and-forget.
     pub fn set_autolock(&self, scope: &[Blanket]) -> Result<()> {
         self.set(CLIP_SET_AUTOLOCK, blanket_scope(scope))
     }
 
     /// Loop playback at the clip end (retained mode only). Fire-and-forget.
     pub fn set_loop(&self, on: bool) -> Result<()> {
-        self.set(CLIP_SET_LOOP, on as u8)
+        self.set(CLIP_SET_LOOP, on.into())
     }
 
     /// Retain the loaded clip so it can rewind and replay (`false` = streaming, the default). Set
     /// before the first [`append`](Self::append). Fire-and-forget.
     pub fn set_retain(&self, on: bool) -> Result<()> {
-        self.set(CLIP_SET_RETAIN, on as u8)
+        self.set(CLIP_SET_RETAIN, on.into())
     }
 
     /// Make clip motion ride native reports (`false` = emitted at once, the default). Fire-and-forget.
     pub fn set_ride(&self, on: bool) -> Result<()> {
-        self.set(CLIP_SET_RIDE, on as u8)
+        self.set(CLIP_SET_RIDE, on.into())
     }
 
-    // --- Trigger set (`CLIP_TRIGGER`): input triggers keyed by `(on, edge)`, packet triggers keyed by
-    // `(class, id, direction, match, mask)`. ---
+    // --- Trigger set (`CLIP_TRIGGER`): triggers on a control or bus event keyed by `(on, edge, level's
+    // sign)`, packet triggers keyed by `(class, id, direction, match, mask)`. ---
 
-    /// Add or overwrite an input trigger: `trigger`'s edge fires its action on the box, no host round
-    /// trip. Fire-and-forget.
+    /// Add or overwrite a trigger on a control or a bus event: `trigger`'s edge fires its action on the
+    /// box, no host round trip. Fire-and-forget.
+    ///
+    /// Refused with [`Error::ClipTrigger`](crate::Error::ClipTrigger), as the box would refuse: a number
+    /// with no level, or a level on a usage or bus event; [`consume`](ClipTrigger::consume) on a bus event;
+    /// [`once_per_run`](ClipTrigger::once_per_run) on anything but a mouse axis. A usage no device has gives
+    /// [`Error::UnknownId`](crate::Error::UnknownId). Past [`CLIP_TRIG_MAX`](crate::CLIP_TRIG_MAX), the box
+    /// drops a new one with no reply.
     pub fn bind(&self, trigger: ClipTrigger) -> Result<()> {
-        let _serial = self.link.reassert_guard();
-        self.link
-            .send(FrameType::ClipTrigger, &bind_payload(&trigger))?;
+        validate_trigger(&trigger)?;
+        let trigger = trigger.as_held();
+        let guard = self.link.state_guard();
+        guard.set(FrameType::ClipTrigger, &bind_payload(&trigger))?;
         self.link.desired().lock().clip_bind(trigger);
         Ok(())
     }
 
-    /// Remove the input trigger on `usage`'s `edge`. Fire-and-forget.
-    pub fn unbind(&self, usage: impl Into<Usage>, edge: Edge) -> Result<()> {
-        let (class, id) = usage.into().class_id();
-        let _serial = self.link.reassert_guard();
-        self.link.send(
-            FrameType::ClipTrigger,
-            &clip_trigger_payload(class, id, edge.as_u8(), 0, 0),
-        )?;
+    /// Remove the triggers on `on`'s `edge`, at any level. Fire-and-forget.
+    pub fn unbind(&self, on: impl Into<ClipSource>, edge: Edge) -> Result<()> {
+        let on = on.into();
+        validate_trigger_source(on)?;
+        self.send_unbind(on, edge, None)
+    }
+
+    /// Remove the trigger on `on`'s `edge` at a level of `level`'s sign, and leave the one on the other
+    /// side of 0. Fire-and-forget.
+    pub fn unbind_past(&self, on: impl Into<ClipSource>, edge: Edge, level: i32) -> Result<()> {
+        let on = on.into();
+        validate_trigger_source(on)?;
+        validate_trigger_level(on, level)?;
+        self.send_unbind(on, edge, on.has_level().then_some(level))
+    }
+
+    fn send_unbind(&self, on: ClipSource, edge: Edge, level: Option<i32>) -> Result<()> {
+        let (class, id) = on.class_id();
+        let edge = on.edge(edge);
+        let guard = self.link.state_guard();
         self.link
             .desired()
             .lock()
-            .clip_unbind(&(class, id, edge.as_u8()));
-        Ok(())
+            .clip_unbind(clip_trigger_key(on, edge, level.unwrap_or(0)));
+        guard.let_go(
+            FrameType::ClipTrigger,
+            &clip_trigger_payload(class, id, edge.as_u8(), 0, 0, level),
+        )
     }
 
     /// Add or overwrite a packet trigger: a matching packet fires its action on the box's next tick,
@@ -402,9 +497,8 @@ impl ClipHandle {
     /// reconnect that adopts what the box holds.
     pub fn bind_packet(&self, trigger: &ClipPacketTrigger) -> Result<()> {
         validate_packet_trigger(trigger)?;
-        let _serial = self.link.reassert_guard();
-        self.link
-            .send(FrameType::ClipTrigger, &bind_packet_payload(trigger))?;
+        let guard = self.link.state_guard();
+        guard.set(FrameType::ClipTrigger, &bind_packet_payload(trigger))?;
         self.link.desired().lock().clip_packet_bind(trigger);
         Ok(())
     }
@@ -415,8 +509,12 @@ impl ClipHandle {
     /// outside the mask. Fire-and-forget.
     pub fn unbind_packet(&self, trigger: &ClipPacketTrigger) -> Result<()> {
         validate_packet_key(trigger)?;
-        let _serial = self.link.reassert_guard();
-        self.link.send(
+        let guard = self.link.state_guard();
+        self.link
+            .desired()
+            .lock()
+            .clip_packet_unbind(&clip_packet_key(trigger));
+        guard.let_go(
             FrameType::ClipTrigger,
             &clip_packet_trigger_payload(
                 trigger.class.as_u8(),
@@ -428,23 +526,24 @@ impl ClipHandle {
                 &trigger.match_bytes,
                 &trigger.mask,
             ),
-        )?;
-        self.link
-            .desired()
-            .lock()
-            .clip_packet_unbind(&clip_packet_key(trigger));
-        Ok(())
+        )
     }
 
     /// Remove every trigger of both kinds. Fire-and-forget.
     pub fn clear_triggers(&self) -> Result<()> {
-        let _serial = self.link.reassert_guard();
-        self.link.send(
-            FrameType::ClipTrigger,
-            &clip_trigger_payload(CLIP_COND_ANY_CLASS, CLIP_COND_ANY_ID, LOCK_DIR_BOTH, 0, 0),
-        )?;
+        let guard = self.link.state_guard();
         self.link.desired().lock().clip_triggers_clear();
-        Ok(())
+        guard.let_go(
+            FrameType::ClipTrigger,
+            &clip_trigger_payload(
+                CLIP_COND_ANY_CLASS,
+                CLIP_COND_ANY_ID,
+                LOCK_DIR_BOTH,
+                0,
+                0,
+                None,
+            ),
+        )
     }
 
     // --- Engine verbs (`CLIP_CTRL`). ---
@@ -454,8 +553,9 @@ impl ClipHandle {
         self.ctrl(CLIP_OP_START)
     }
 
-    /// Stop, flush a streaming clip (rewind a retained one), release held input and the clip
-    /// auto-lock. Fire-and-forget.
+    /// Stop, flush a streaming clip (rewind a retained one) and release the clip auto-lock. Each control
+    /// the clip changed goes back to what the [`Device`] last asked for, as it does when a clip ends.
+    /// Fire-and-forget.
     pub fn stop(&self) -> Result<()> {
         self.ctrl(CLIP_OP_STOP)
     }
@@ -482,10 +582,9 @@ impl ClipHandle {
 
     /// Discard the loaded clip, free the ring, and clear a fault. Fire-and-forget.
     pub fn clear(&self) -> Result<()> {
-        let _serial = self.link.reassert_guard();
-        self.ctrl(CLIP_OP_CLEAR)?;
+        let guard = self.link.state_guard();
         self.link.desired().lock().clip_loaded(false);
-        Ok(())
+        guard.let_go(FrameType::ClipCtrl, &clip_op_payload(CLIP_OP_CLEAR))
     }
 
     /// Finalize a retained clip: fix its end so it can replay and loop. Fire-and-forget.
@@ -511,7 +610,7 @@ impl ClipHandle {
         }
     }
 
-    /// `QUERY(CLIP)`: clip config (autolock, loop, retain, finalized, both trigger kinds) (§4.15).
+    /// `QUERY(CLIP)`: clip config (autolock, loop, retain, finalized, packet triggers) (§4.15).
     pub fn query_config(&self) -> Result<ClipSettings> {
         let payload = self.link.query(Q_CLIP)?;
         ClipSettings::from_payload(&payload).ok_or(Error::NoReply)

@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use std::os::raw::c_char;
 
-use medius::{DecodedFrame, Device, MockBox};
+use medius::{DecodedFrame, Device, FrameType, MockBox};
 
+use super::pass_start;
 use crate::*;
 
 fn cname(s: &str) -> [c_char; MEDIUS_MAX_NAME] {
@@ -312,7 +313,7 @@ fn admin_and_options_parity() {
             d.set_movement_riding(Some(Duration::from_millis(5)))
                 .unwrap();
             d.set_movement_riding(None).unwrap();
-            d.set_name("rig-3").unwrap();
+            d.set_name("Left PC").unwrap();
             d.clear_name().unwrap();
         },
         |dev| unsafe {
@@ -334,7 +335,7 @@ fn admin_and_options_parity() {
                 MediusStatus::Ok
             );
             assert_eq!(
-                medius_device_set_name(dev, c"rig-3".as_ptr()),
+                medius_device_set_name(dev, c"Left PC".as_ptr()),
                 MediusStatus::Ok
             );
             assert_eq!(medius_device_clear_name(dev), MediusStatus::Ok);
@@ -529,7 +530,7 @@ fn scale_and_bearing_cross_the_boundary() {
 
 #[test]
 fn scale_frames_carry_the_direction_and_the_number() {
-    // The payload bytes, derived from ctrl_proto.h: [class][id u16 LE][direction][scale i16 LE].
+    // The payload bytes: [class][id u16 LE][direction][scale i16 LE].
     let frames = native_frames(|d| {
         d.scale(medius::Axis::X, medius::Direction::Against, 40)
             .unwrap();
@@ -538,7 +539,8 @@ fn scale_frames_carry_the_direction_and_the_number() {
         d.set_bearing(Some(Duration::from_millis(35)), medius::BearingMode::Vector)
             .unwrap();
     });
-    let payloads: Vec<Vec<u8>> = frames.into_iter().map(|f| f.payload).collect();
+    let commands = frames.into_iter().filter(|f| f.ty != FrameType::Query);
+    let payloads: Vec<Vec<u8>> = commands.map(|f| f.payload).collect();
     assert_eq!(
         payloads,
         vec![
@@ -1031,6 +1033,7 @@ fn catch_delivers_a_motion_event() {
         MediusStatus::Ok
     );
     let stream = unsafe { subscribe(dev, &[medius_catch_filter_everything()]) };
+    unsafe { pass_start(dev, stream) };
     unsafe {
         (*mock).inner.push_motion(1, 7_000, 12, -34, 1, 2);
     }
@@ -1148,6 +1151,7 @@ fn traffic_event_survives_the_mock_push_round_trip() {
         MediusStatus::Ok
     );
     let stream = unsafe { subscribe(dev, &[medius_catch_filter_everything()]) };
+    unsafe { pass_start(dev, stream) };
     let mut pushed: MediusTrafficEvent = unsafe { std::mem::zeroed() };
     pushed.class = MEDIUS_CATCH_CLASS_CONTROL;
     pushed.id = 0;
@@ -1303,8 +1307,8 @@ fn input_events_decode_edges_across_the_abi() {
         unsafe { medius_device_with_mock(mock, &mut dev) },
         MediusStatus::Ok
     );
-    let mut filters = [medius_catch_filter_everything(); 4];
-    unsafe { medius_catch_filter_all_input(filters.as_mut_ptr()) };
+    let mut filters = [medius_catch_filter_everything(); MEDIUS_ALL_INPUT_FILTERS];
+    unsafe { medius_catch_filter_all_input(filters.as_mut_ptr(), filters.len()) };
     let mut stream: *mut MediusInputStream = ptr::null_mut();
     assert_eq!(
         unsafe { medius_device_input_events(dev, filters.as_ptr(), filters.len(), &mut stream) },
@@ -1424,8 +1428,8 @@ fn every_new_entry_point_survives_a_null_and_respects_the_caller_s_buffer() {
         unsafe { medius_device_with_mock(mock, &mut dev) },
         MediusStatus::Ok
     );
-    let mut filters = [medius_catch_filter_everything(); 4];
-    unsafe { medius_catch_filter_all_input(filters.as_mut_ptr()) };
+    let mut filters = [medius_catch_filter_everything(); MEDIUS_ALL_INPUT_FILTERS];
+    unsafe { medius_catch_filter_all_input(filters.as_mut_ptr(), filters.len()) };
     let mut stream: *mut MediusInputStream = ptr::null_mut();
     assert_eq!(
         unsafe { medius_device_input_events(dev, filters.as_ptr(), filters.len(), &mut stream) },
@@ -1436,7 +1440,7 @@ fn every_new_entry_point_survives_a_null_and_respects_the_caller_s_buffer() {
     let mut ev: MediusInputEvent = unsafe { std::mem::zeroed() };
     let mut st: MediusStamped = unsafe { std::mem::zeroed() };
     unsafe {
-        medius_catch_filter_all_input(ptr::null_mut());
+        medius_catch_filter_all_input(ptr::null_mut(), 8);
         assert_eq!(
             medius_device_input_events(dev, filters.as_ptr(), 4, ptr::null_mut()),
             MediusStatus::ErrInvalidArg
@@ -1874,6 +1878,7 @@ fn event_stream_clone_shares_the_subscription() {
         MediusStatus::Ok
     );
     let stream = unsafe { subscribe(dev, &[medius_catch_filter_everything()]) };
+    unsafe { pass_start(dev, stream) };
     let stream2 = unsafe { medius_event_stream_clone(stream) };
     assert!(!stream2.is_null());
     unsafe {
@@ -1943,11 +1948,8 @@ fn clip_control_parity() {
         |dev| unsafe {
             let mut clip: *mut MediusClip = ptr::null_mut();
             assert_eq!(medius_device_clip(dev, &mut clip), MediusStatus::Ok);
-            let scope = [MediusBlanket::Aim as u8, MediusBlanket::Buttons as u8];
-            assert_eq!(
-                medius_clip_set_autolock(clip, scope.as_ptr(), scope.len()),
-                MediusStatus::Ok
-            );
+            let scope = 1 << MediusBlanket::Aim as u16 | 1 << MediusBlanket::Buttons as u16;
+            assert_eq!(medius_clip_set_autolock(clip, scope), MediusStatus::Ok);
             assert_eq!(medius_clip_set_loop(clip, 1), MediusStatus::Ok);
             assert_eq!(medius_clip_set_retain(clip, 1), MediusStatus::Ok);
             assert_eq!(medius_clip_set_ride(clip, 1), MediusStatus::Ok);
@@ -1955,10 +1957,14 @@ fn clip_control_parity() {
                 medius_clip_bind(
                     clip,
                     MediusClipTrigger {
-                        on: medius_usage_button(MediusButton::Right as u8),
+                        on: medius_clip_source_usage(medius_usage_button(
+                            MediusButton::Right as u8
+                        )),
+                        level: 0,
                         edge: MediusEdge::Press as u8,
                         action: MediusClipAction::Start as u8,
                         consume: 0,
+                        once_per_run: 0,
                     }
                 ),
                 MediusStatus::Ok
@@ -1967,10 +1973,12 @@ fn clip_control_parity() {
                 medius_clip_bind(
                     clip,
                     MediusClipTrigger {
-                        on: medius_usage_key(MEDIUS_KEY_A),
+                        on: medius_clip_source_usage(medius_usage_key(MEDIUS_KEY_A)),
+                        level: 0,
                         edge: MediusEdge::Release as u8,
                         action: MediusClipAction::Stop as u8,
                         consume: 1,
+                        once_per_run: 0,
                     }
                 ),
                 MediusStatus::Ok
@@ -1979,10 +1987,12 @@ fn clip_control_parity() {
                 medius_clip_bind(
                     clip,
                     MediusClipTrigger {
-                        on: medius_usage_media(0xCD),
+                        on: medius_clip_source_usage(medius_usage_media(0xCD)),
+                        level: 0,
                         edge: MediusEdge::Both as u8,
                         action: MediusClipAction::Toggle as u8,
                         consume: 0,
+                        once_per_run: 0,
                     }
                 ),
                 MediusStatus::Ok
@@ -1990,7 +2000,7 @@ fn clip_control_parity() {
             assert_eq!(
                 medius_clip_unbind(
                     clip,
-                    medius_usage_button(MediusButton::Right as u8),
+                    medius_clip_source_usage(medius_usage_button(MediusButton::Right as u8)),
                     MediusEdge::Press as u8
                 ),
                 MediusStatus::Ok
@@ -2195,6 +2205,22 @@ unsafe fn query_config(clip: *mut MediusClip) -> MediusClipSettings {
     out
 }
 
+fn triggers_of(entries: &[MediusClipTrigger]) -> MediusClipTriggers {
+    let mut out: MediusClipTriggers = unsafe { std::mem::zeroed() };
+    out.n = entries.len() as u16;
+    out.entries[..entries.len()].copy_from_slice(entries);
+    out
+}
+
+unsafe fn query_triggers(dev: *mut MediusDevice) -> Vec<MediusClipTrigger> {
+    let mut out: MediusClipTriggers = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { medius_device_query_clip_triggers(dev, &mut out) },
+        MediusStatus::Ok
+    );
+    out.entries[..usize::from(out.n)].to_vec()
+}
+
 fn clip_trigger_payloads(frames: &[DecodedFrame]) -> Vec<Vec<u8>> {
     frames
         .iter()
@@ -2315,8 +2341,8 @@ fn packet_triggers_the_box_holds_read_back_field_for_field() {
         // Rows 0, 2 and 6 consume, which the box holds only under the opt-in.
         unsafe { medius_mock_set_imperfect_status(mock, allowed_status()) };
         unsafe {
+            (*mock).inner.set_clip_triggers(vec![input]);
             (*mock).inner.set_clip_settings(medius::ClipSettings {
-                triggers: vec![input],
                 packet_triggers: rows[..n].iter().map(|(e, _)| e.clone()).collect(),
                 ..Default::default()
             })
@@ -2329,7 +2355,6 @@ fn packet_triggers_the_box_holds_read_back_field_for_field() {
         let clip = unsafe { clip_of(dev) };
         let out = unsafe { query_config(clip) };
         assert_eq!(out.packet_n as usize, n);
-        assert_eq!(out.n, 1, "the input triggers keep a separate count");
         for (i, (_, want)) in rows[..n].iter().enumerate() {
             assert_eq!(&out.packet_triggers[i], want, "packet trigger {i} of {n}");
         }
@@ -2368,7 +2393,7 @@ fn packet_triggers_the_box_holds_read_back_field_for_field() {
     );
     let clip = unsafe { clip_of(dev) };
     let out = unsafe { query_config(clip) };
-    assert_eq!((out.n, out.packet_n), (0, 1));
+    assert_eq!(out.packet_n, 1);
     let got = out.packet_triggers[0];
     assert_eq!(
         (got.class, got.id, got.direction, got.action),
@@ -2407,7 +2432,7 @@ fn settings_to_c(s: &medius::ClipSettings) -> MediusClipSettings {
 
 #[test]
 fn a_read_back_past_the_arrays_is_clamped_to_them() {
-    // The box holds 8 of each kind and 16 match bytes, so only a hand-built state has more.
+    // The box holds 8 packet triggers of 16 match bytes, so only a hand-built state has more.
     let mut trigger = medius::ClipPacketTrigger::new(
         medius::TrafficClass::HidIn,
         2,
@@ -2416,26 +2441,27 @@ fn a_read_back_past_the_arrays_is_clamped_to_them() {
     );
     trigger.match_bytes = (1..=20).collect();
     trigger.mask = vec![0xFF; 20];
-    let input = medius::ClipTrigger::new(
-        medius::Button::RIGHT,
-        medius::Edge::Press,
-        medius::ClipAction::Start,
-    );
     let c = settings_to_c(&medius::ClipSettings {
-        triggers: vec![input; MEDIUS_CLIP_TRIG_MAX + 1],
         packet_triggers: vec![
             medius::ClipPacketTriggerEntry { trigger, hits: 3 };
             MEDIUS_CLIP_PKT_TRIG_MAX + 1
         ],
         ..Default::default()
     });
-    assert_eq!(c.n as usize, MEDIUS_CLIP_TRIG_MAX);
     assert_eq!(c.packet_n as usize, MEDIUS_CLIP_PKT_TRIG_MAX);
     for t in &c.packet_triggers {
         assert_eq!((t.match_len, t.mask_len), (16, 16));
         assert_eq!(t.match_bytes.to_vec(), (1..=16).collect::<Vec<u8>>());
         assert_eq!(t.hits, 3);
     }
+    let input = medius::ClipTrigger::new(
+        medius::Button::RIGHT,
+        medius::Edge::Press,
+        medius::ClipAction::Start,
+    );
+    let mut c: MediusClipTriggers = unsafe { std::mem::zeroed() };
+    unsafe { crate::convert::clip_triggers_to_c(&[input; MEDIUS_CLIP_TRIG_MAX + 1], &mut c) };
+    assert_eq!(usize::from(c.n), MEDIUS_CLIP_TRIG_MAX);
 }
 
 // The bytes `query` writes into a buffer prefilled with `fill`, read without a typed copy of `T`,
@@ -2456,12 +2482,7 @@ fn a_clip_read_back_is_defined_in_every_byte() {
     let rows = packet_rows();
     unsafe {
         (*mock).inner.set_clip_settings(medius::ClipSettings {
-            autolock: vec![medius::Blanket::Aim],
-            triggers: vec![medius::ClipTrigger::new(
-                medius::Button::RIGHT,
-                medius::Edge::Press,
-                medius::ClipAction::Start,
-            )],
+            autolock: vec![medius::Blanket::Aim, medius::Blanket::KeyLights],
             packet_triggers: vec![rows[2].0.clone()],
             ..Default::default()
         });
@@ -2487,32 +2508,17 @@ fn a_clip_read_back_is_defined_in_every_byte() {
     let settings = config(0xAA);
     assert_eq!(settings, config(0x55));
     assert_eq!(settings, config(0xAA));
-    let triggers = offset_of!(MediusClipSettings, triggers);
+    assert_eq!(settings[..2], [0x01, 0x04]);
     let packets = offset_of!(MediusClipSettings, packet_triggers);
-    let (entry, packet_entry) = (
-        size_of::<MediusClipTrigger>(),
-        size_of::<MediusClipPacketTrigger>(),
-    );
-    // The padding: after `ride`, inside and after the first input trigger, after `n`, inside the first
-    // packet trigger, and after `packet_n`.
-    for pad in [
-        5,
-        triggers + 1,
-        triggers + 7,
-        71,
-        packets + 1,
-        packets + 9,
-        457,
-    ] {
+    let packet_entry = size_of::<MediusClipPacketTrigger>();
+    // The padding: inside the first packet trigger, and after `packet_n`.
+    for pad in [packets + 1, packets + 9, 391] {
         assert_eq!(settings[pad], 0, "settings byte {pad}");
     }
-    assert_eq!(settings[offset_of!(MediusClipSettings, n)], 1);
     assert_eq!(settings[offset_of!(MediusClipSettings, packet_n)], 1);
     assert_eq!(settings[packets], MEDIUS_CATCH_CLASS_VENDOR_INTERRUPT);
-    // A slot past its count reads zero, in both arrays.
-    let n_at = offset_of!(MediusClipSettings, n);
+    // A slot past the count reads zero.
     let packet_n_at = offset_of!(MediusClipSettings, packet_n);
-    assert!(settings[triggers + entry..n_at].iter().all(|&b| b == 0));
     assert!(
         settings[packets + packet_entry..packet_n_at]
             .iter()
@@ -2525,6 +2531,20 @@ fn a_clip_read_back_is_defined_in_every_byte() {
     let read = status(0xAA);
     assert_eq!(read, status(0x55));
     assert_eq!(read, status(0xAA));
+    let on = medius::ClipTrigger::new(
+        medius::Key::A,
+        medius::Edge::Press,
+        medius::ClipAction::Stop,
+    );
+    unsafe { (*mock).inner.set_clip_triggers(vec![on]) };
+    let triggers = |fill| unsafe {
+        out_bytes::<MediusClipTriggers>(fill, |out| medius_device_query_clip_triggers(dev, out))
+    };
+    // `n` and its padding, then a usage (0) of a key (1) with the id 4, the level, the edge and the action.
+    let entry = [1, 0, 0, 0, 0, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0];
+    assert_eq!(triggers(0xAA)[..20], entry);
+    assert!(triggers(0xAA)[20..].iter().all(|&b| b == 0));
+
     let held = offset_of!(MediusClipStatus, held);
     // The padding: after `state`, inside the first held usage, and after the last.
     for pad in [1, 2, 3, held + 1, 1058, 1059] {
@@ -2588,22 +2608,27 @@ fn a_consuming_trigger_scripted_with_the_opt_in_off_is_left_out() {
         ..spec_trigger()
     };
     let mut settings: MediusClipSettings = unsafe { std::mem::zeroed() };
-    settings.n = 1;
-    settings.triggers[0] = MediusClipTrigger {
-        on: medius_usage_button(MediusButton::Right as u8),
+    let input = MediusClipTrigger {
+        on: medius_clip_source_usage(medius_usage_button(MediusButton::Right as u8)),
+        level: 0,
         edge: MediusEdge::Press as u8,
         action: MediusClipAction::Start as u8,
         consume: 1,
+        once_per_run: 0,
     };
     settings.packet_n = 2;
     settings.packet_triggers[0] = consuming;
     settings.packet_triggers[1] = watching;
 
     let (mock, dev, clip) = unsafe { mock_clip() };
-    unsafe { medius_mock_set_clip_settings(mock, settings) };
+    unsafe {
+        medius_mock_set_clip_settings(mock, settings);
+        medius_mock_set_clip_triggers(mock, triggers_of(&[input]));
+    }
     let out = unsafe { query_config(clip) };
     assert_eq!(
-        out.n, 1,
+        unsafe { query_triggers(dev) },
+        [input],
         "an input trigger that consumes is held whatever the opt-in"
     );
     assert_eq!(out.packet_n, 1);
@@ -2640,13 +2665,6 @@ fn scripted_packet_triggers_reach_the_mock_field_for_field() {
         // Rows 0, 2 and 6 consume, which the box holds only under the opt-in.
         unsafe { medius_mock_set_imperfect_status(mock, allowed_status()) };
         let mut settings: MediusClipSettings = unsafe { std::mem::zeroed() };
-        settings.n = 1;
-        settings.triggers[0] = MediusClipTrigger {
-            on: medius_usage_key(MEDIUS_KEY_A),
-            edge: MediusEdge::Release as u8,
-            action: MediusClipAction::Stop as u8,
-            consume: 1,
-        };
         settings.packet_n = n as u8;
         // The slots past `packet_n` hold triggers the count leaves out.
         for (slot, (_, c)) in settings.packet_triggers.iter_mut().zip(&rows) {
@@ -2659,7 +2677,6 @@ fn scripted_packet_triggers_reach_the_mock_field_for_field() {
             .unwrap();
         let want: Vec<_> = rows[..n].iter().map(|(e, _)| e.clone()).collect();
         assert_eq!(native.packet_triggers, want, "{n} scripted");
-        assert_eq!(native.triggers.len(), 1);
         unsafe { medius_mock_free(mock) };
     }
     // A count past the array reads the array, and a byte no constant names skips that trigger.
@@ -3207,16 +3224,20 @@ fn clear_triggers_removes_both_kinds() {
     let rows = packet_rows();
     let mock = medius_mock_new();
     let mut settings: MediusClipSettings = unsafe { std::mem::zeroed() };
-    settings.n = 1;
-    settings.triggers[0] = MediusClipTrigger {
-        on: medius_usage_button(MediusButton::Right as u8),
+    let input = MediusClipTrigger {
+        on: medius_clip_source_usage(medius_usage_button(MediusButton::Right as u8)),
+        level: 0,
         edge: MediusEdge::Press as u8,
         action: MediusClipAction::Start as u8,
         consume: 0,
+        once_per_run: 0,
     };
     settings.packet_n = 1;
     settings.packet_triggers[0] = rows[1].1;
-    unsafe { medius_mock_set_clip_settings(mock, settings) };
+    unsafe {
+        medius_mock_set_clip_settings(mock, settings);
+        medius_mock_set_clip_triggers(mock, triggers_of(&[input]));
+    }
     let mut dev: *mut MediusDevice = ptr::null_mut();
     assert_eq!(
         unsafe { medius_device_with_mock(mock, &mut dev) },
@@ -3228,7 +3249,7 @@ fn clear_triggers_removes_both_kinds() {
         MediusStatus::Ok
     );
     let held = unsafe { query_config(clip) };
-    assert_eq!((held.n, held.packet_n), (1, 2));
+    assert_eq!(held.packet_n, 2);
     // A bind starts its count at zero, whatever `hits` the caller's struct held.
     assert_eq!(held.packet_triggers[1].hits, 0);
     assert_eq!(
@@ -3244,7 +3265,8 @@ fn clear_triggers_removes_both_kinds() {
         MediusStatus::Ok
     );
     let held = unsafe { query_config(clip) };
-    assert_eq!((held.n, held.packet_n), (1, 1));
+    assert_eq!(held.packet_n, 1);
+    assert_eq!(unsafe { query_triggers(dev) }, [input]);
     assert_eq!(held.packet_triggers[0].class, MEDIUS_CATCH_CLASS_EMIT);
 
     assert_eq!(
@@ -3252,7 +3274,8 @@ fn clear_triggers_removes_both_kinds() {
         MediusStatus::Ok
     );
     let cleared = unsafe { query_config(clip) };
-    assert_eq!((cleared.n, cleared.packet_n), (0, 0));
+    assert_eq!(cleared.packet_n, 0);
+    assert_eq!(unsafe { query_triggers(dev) }, []);
     unsafe {
         medius_clip_free(clip);
         medius_device_free(dev);
@@ -3491,17 +3514,28 @@ fn the_clip_packet_trigger_layout_is_the_one_the_header_declares() {
     assert_eq!(offset_of!(MediusClipPacketTrigger, hits), 46);
     assert_eq!(size_of::<MediusClipPacketTrigger>(), 48);
 
-    assert_eq!(size_of::<MediusClipTrigger>(), 8);
+    assert_eq!(offset_of!(MediusClipSource, kind), 0);
+    assert_eq!(offset_of!(MediusClipSource, usage), 2);
+    assert_eq!(offset_of!(MediusClipSource, id), 6);
+    assert_eq!(offset_of!(MediusClipTrigger, on), 0);
+    assert_eq!(offset_of!(MediusClipTrigger, level), 8);
+    assert_eq!(offset_of!(MediusClipTrigger, edge), 12);
+    assert_eq!(offset_of!(MediusClipTrigger, action), 13);
+    assert_eq!(offset_of!(MediusClipTrigger, consume), 14);
+    assert_eq!(offset_of!(MediusClipTrigger, once_per_run), 15);
+    assert_eq!(size_of::<MediusClipTrigger>(), 16);
+    assert_eq!(MEDIUS_CLIP_TRIG_MAX, 32);
+    assert_eq!(offset_of!(MediusClipTriggers, n), 0);
+    assert_eq!(offset_of!(MediusClipTriggers, entries), 4);
+    assert_eq!(size_of::<MediusClipTriggers>(), 516);
     assert_eq!(offset_of!(MediusClipSettings, autolock_bits), 0);
-    assert_eq!(offset_of!(MediusClipSettings, loop_), 1);
-    assert_eq!(offset_of!(MediusClipSettings, retain), 2);
-    assert_eq!(offset_of!(MediusClipSettings, finalized), 3);
-    assert_eq!(offset_of!(MediusClipSettings, ride), 4);
-    assert_eq!(offset_of!(MediusClipSettings, triggers), 6);
-    assert_eq!(offset_of!(MediusClipSettings, n), 70);
-    assert_eq!(offset_of!(MediusClipSettings, packet_triggers), 72);
-    assert_eq!(offset_of!(MediusClipSettings, packet_n), 456);
-    assert_eq!(size_of::<MediusClipSettings>(), 458);
+    assert_eq!(offset_of!(MediusClipSettings, loop_), 2);
+    assert_eq!(offset_of!(MediusClipSettings, retain), 3);
+    assert_eq!(offset_of!(MediusClipSettings, finalized), 4);
+    assert_eq!(offset_of!(MediusClipSettings, ride), 5);
+    assert_eq!(offset_of!(MediusClipSettings, packet_triggers), 6);
+    assert_eq!(offset_of!(MediusClipSettings, packet_n), 390);
+    assert_eq!(size_of::<MediusClipSettings>(), 392);
 }
 
 #[test]
@@ -4094,10 +4128,19 @@ fn every_enum_byte_on_the_boundary_is_refused_rather_than_materialized() {
     let bad_usage = MediusUsage { kind: BAD, id: 3 };
     let bad_motion = MediusMotion {
         kind: BAD,
-        dx: 1,
-        dy: 1,
-        wheel: 0,
-        pan: 0,
+        ..medius_motion_cursor(1, 1)
+    };
+    let bad_source = MediusClipSource {
+        kind: BAD,
+        ..medius_clip_source_axis(MediusLockTargetKind::X as u8)
+    };
+    let trigger = MediusClipTrigger {
+        on: medius_clip_source_usage(left),
+        level: 0,
+        edge: MediusEdge::Press as u8,
+        action: MediusClipAction::Start as u8,
+        consume: 0,
+        once_per_run: 0,
     };
     let ride = MediusMoveTiming::Ride as u8;
     let keep = MediusPendingMotion::Keep as u8;
@@ -4217,19 +4260,17 @@ fn every_enum_byte_on_the_boundary_is_refused_rather_than_materialized() {
             )
         }),
         ("clip autolock group", unsafe {
-            medius_clip_set_autolock(clip, [BAD].as_ptr(), 1)
+            medius_clip_set_autolock(clip, 1 << 11)
         }),
         ("clip unbind edge", unsafe {
-            medius_clip_unbind(clip, left, BAD)
+            medius_clip_unbind(clip, trigger.on, BAD)
         }),
         ("clip bind edge", unsafe {
             medius_clip_bind(
                 clip,
                 MediusClipTrigger {
-                    on: left,
                     edge: BAD,
-                    action: MediusClipAction::Start as u8,
-                    consume: 0,
+                    ..trigger
                 },
             )
         }),
@@ -4237,12 +4278,22 @@ fn every_enum_byte_on_the_boundary_is_refused_rather_than_materialized() {
             medius_clip_bind(
                 clip,
                 MediusClipTrigger {
-                    on: left,
-                    edge: MediusEdge::Press as u8,
                     action: BAD,
-                    consume: 0,
+                    ..trigger
                 },
             )
+        }),
+        ("clip bind source kind", unsafe {
+            medius_clip_bind(
+                clip,
+                MediusClipTrigger {
+                    on: bad_source,
+                    ..trigger
+                },
+            )
+        }),
+        ("clip unbind source kind", unsafe {
+            medius_clip_unbind(clip, bad_source, trigger.edge)
         }),
     ] {
         assert_eq!(status, MediusStatus::ErrInvalidArg, "{what}");
@@ -5198,6 +5249,7 @@ fn the_new_health_bits_cross_the_boundary() {
     let mut set: MediusHealth = unsafe { std::mem::zeroed() };
     set.rewrite_on = 1;
     set.transform_on = 1; // patch_on left 0
+    set.pad_attached = 1;
     unsafe { medius_mock_set_health(mock, set) };
     let mut dev: *mut MediusDevice = ptr::null_mut();
     assert_eq!(
@@ -5212,6 +5264,7 @@ fn the_new_health_bits_cross_the_boundary() {
     assert_eq!(out.rewrite_on, 1);
     assert_eq!(out.patch_on, 0);
     assert_eq!(out.transform_on, 1);
+    assert_eq!(out.pad_attached, 1);
     unsafe {
         medius_device_free(dev);
         medius_mock_free(mock);
@@ -5281,7 +5334,11 @@ fn transform_verbs_parity() {
         },
         |dev| unsafe {
             assert_eq!(
-                medius_device_transform_swap(dev, MediusAxis::X as u8, MediusAxis::Y as u8),
+                medius_device_transform_swap(
+                    dev,
+                    medius_lock_target_axis(MediusLockTargetKind::X as u8),
+                    medius_lock_target_axis(MediusLockTargetKind::Y as u8)
+                ),
                 MediusStatus::Ok
             );
             assert_eq!(
@@ -5296,6 +5353,8 @@ fn transform_verbs_parity() {
                 op: MediusTransformOp::Remap as u8,
                 source: medius_lock_target_axis(MediusLockTargetKind::Wheel as u8),
                 dest: medius_lock_target_axis(MediusLockTargetKind::Y as u8),
+                level: 0,
+                amount: 65536,
             };
             assert_eq!(medius_device_transform(dev, &moved), MediusStatus::Ok);
             assert_eq!(medius_device_untransform(dev, &moved), MediusStatus::Ok);
@@ -5324,7 +5383,11 @@ fn a_transform_survives_the_query_roundtrip() {
     );
     unsafe {
         assert_eq!(
-            medius_device_transform_swap(dev, MediusAxis::X as u8, MediusAxis::Y as u8),
+            medius_device_transform_swap(
+                dev,
+                medius_lock_target_axis(MediusLockTargetKind::X as u8),
+                medius_lock_target_axis(MediusLockTargetKind::Y as u8)
+            ),
             MediusStatus::Ok
         );
         assert_eq!(
@@ -5673,6 +5736,7 @@ fn closing_an_event_stream_wakes_a_receive_on_another_thread() {
         unsafe { medius_device_catch_events(dev, filters.as_ptr(), 1, &mut stream) },
         MediusStatus::Ok
     );
+    unsafe { pass_start(dev, stream) };
     let took = woken(
         stream,
         |s| {

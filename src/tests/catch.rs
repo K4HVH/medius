@@ -1,5 +1,5 @@
-//! `CATCH` (§3.9): address space, the three event frames, `RESP(CATCH)`, the HEALTH bit and the
-//! EventStream lifecycle, with bytes pinned to ctrl_proto.h.
+//! `CATCH` (§3.9): address space, the motion, usage and traffic event frames, `RESP(CATCH)`, the
+//! HEALTH bit and the EventStream lifecycle, with bytes pinned to the wire format.
 use std::time::Duration;
 
 #[cfg(feature = "mock")]
@@ -47,7 +47,9 @@ fn catch_classes_match_the_wire() {
     assert_eq!(CatchClass::ClipTransfer.as_u8(), 11);
     assert_eq!(CatchClass::from_u8(10), Some(CatchClass::Bus));
     assert_eq!(CatchClass::from_u8(11), Some(CatchClass::ClipTransfer));
-    assert_eq!(CatchClass::from_u8(12), None);
+    assert_eq!(CatchClass::from_u8(12), Some(CatchClass::PadButton));
+    assert_eq!(CatchClass::from_u8(17), Some(CatchClass::KeyLight));
+    assert_eq!(CatchClass::from_u8(18), None);
     assert_eq!(CatchClass::from_u8(0xFF), None); // the wildcard is not a class
 }
 
@@ -147,7 +149,7 @@ fn watching_an_input_is_written_like_locking_it() {
         (CatchClass::Media.as_u8(), CATCH_ID_ANY)
     );
     let all = CatchFilter::all_input();
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 8);
     assert!(all.iter().all(|f| f.class().unwrap().is_input()));
     assert!(all.iter().all(|f| f.id().is_none()));
 }
@@ -649,6 +651,7 @@ fn health_catch_on_bit_roundtrips() {
 #[cfg(feature = "mock")]
 mod with_mock {
     use super::*;
+    use crate::tests::started;
     use crate::types::Input;
     use crate::{CatchEvent, Device, Error, FrameType, MockBox};
 
@@ -700,8 +703,7 @@ mod with_mock {
 
     #[test]
     fn a_capture_on_an_input_class_is_refused_not_ignored() {
-        // The firmware's input taps ignore the capture (NULL where the traffic tap passes
-        // &snaplen), so accepting one would be a setting with no effect.
+        // The box ignores a capture length on an input class, so accepting one would be a setting with no effect.
         let dev = Device::with_mock(MockBox::new());
         let err = dev
             .catch_events([CatchFilter::watch_class(Class::Key).with_capture(Capture::First(8))])
@@ -721,7 +723,10 @@ mod with_mock {
         // 0xFFFF is the every-id sentinel on the wire.
         let dev = Device::with_mock(MockBox::new());
         let err = dev
-            .catch_events([CatchFilter::watch(Usage::new(Class::Media, 0xFFFF))])
+            .catch_events([
+                CatchFilter::watch(Usage::new(Class::Key, 4)),
+                CatchFilter::watch(Usage::new(Class::Media, 0xFFFF)),
+            ])
             .unwrap_err();
         assert!(
             matches!(err, Error::ReservedId { class, id } if class == CatchClass::Media && id == 0xFFFF),
@@ -767,7 +772,7 @@ mod with_mock {
     fn pushed_events_of_every_kind_arrive_on_the_stream() {
         let mock = MockBox::new();
         let dev = Device::with_mock(mock.clone());
-        let s = dev.catch_events([CatchFilter::everything()]).unwrap();
+        let s = started(&dev, [CatchFilter::everything()]);
 
         mock.push_motion(0, 1_000, 5, -7, 1, 0);
         mock.push_usages(
@@ -811,7 +816,7 @@ mod with_mock {
     fn the_stream_is_an_iterator() {
         let mock = MockBox::new();
         let dev = Device::with_mock(mock.clone());
-        let s = dev.catch_events([CatchFilter::everything()]).unwrap();
+        let s = started(&dev, [CatchFilter::everything()]);
         for i in 0..3u8 {
             mock.push_motion(i, 100 + i as u32, i as i16 + 1, 0, 0, 0);
         }
@@ -830,7 +835,7 @@ mod with_mock {
     fn every_variant_reports_its_stamp_and_domain_uniformly() {
         let mock = MockBox::new();
         let dev = Device::with_mock(mock.clone());
-        let s = dev.catch_events([CatchFilter::everything()]).unwrap();
+        let s = started(&dev, [CatchFilter::everything()]);
         mock.push_motion(0, 111, 1, 0, 0, 0);
         mock.push_traffic(
             1,
@@ -1095,9 +1100,7 @@ mod with_mock {
         // another subscriber's usage is held, so a single-subscriber test can't see it.
         let mock = MockBox::new();
         let dev = Device::with_mock(mock.clone());
-        let s = dev
-            .catch_events([CatchFilter::watch(Button::LEFT)])
-            .unwrap();
+        let s = started(&dev, [CatchFilter::watch(Button::LEFT)]);
         let next = |what: &str| match s.recv_timeout(Duration::from_secs(1)) {
             Some(CatchEvent::Usages(u)) => u,
             other => panic!("expected {what}, got {other:?}"),
@@ -1355,7 +1358,7 @@ mod with_mock {
         const KEPT: usize = 256; // CATCH_CAPACITY
         let mock = MockBox::new();
         let dev = Device::with_mock(mock.clone());
-        let s = dev.catch_events([CatchFilter::everything()]).unwrap();
+        let s = started(&dev, [CatchFilter::everything()]);
         for i in 0..TOTAL {
             mock.push_motion(i as u8, 0, i as i16, 0, 0, 0);
         }
@@ -1378,7 +1381,7 @@ mod with_mock {
     fn timestamps_reach_the_consumer_as_the_wire_value() {
         let mock = MockBox::new();
         let dev = Device::with_mock(mock.clone());
-        let s = dev.catch_events([CatchFilter::everything()]).unwrap();
+        let s = started(&dev, [CatchFilter::everything()]);
         mock.push_motion(0, u32::MAX - 500, 1, 0, 0, 0);
         mock.push_motion(1, 500, 1, 0, 0, 0);
         let first = s.recv().unwrap().ts_us();
@@ -1417,6 +1420,155 @@ mod with_mock {
                 pan: 0
             }
         );
+    }
+
+    // The box's state as an entry goes on has direction 0. One that comes later corrects the stream.
+    #[test]
+    fn a_starting_state_gives_no_press_and_its_releases_are_events() {
+        let mock = MockBox::new();
+        let dev = Device::with_mock(mock.clone());
+        let s = dev.input_events(CatchFilter::all_input()).unwrap();
+        let [a, b, c] = [4, 5, 6].map(|k| Usage::from(Key::new(k)));
+        let mut push = {
+            let mut ts_us = 0;
+            move |direction, held: &[Usage]| {
+                ts_us += 1;
+                mock.push_usages(0, ts_us, Class::Key, direction, held);
+            }
+        };
+        push(Direction::Both, &[a, b]);
+        push(Direction::PRESS, &[a, b, c]);
+        push(Direction::RELEASE, &[b, c]);
+        push(Direction::Both, &[a, c]);
+        let next = || {
+            let e = s.recv_timeout(Duration::from_secs(1)).unwrap();
+            (e.ts_us, e.input)
+        };
+        assert_eq!(next(), (2, Input::Press(c)));
+        assert_eq!(next(), (3, Input::Release(a)));
+        assert_eq!(next(), (4, Input::Release(b)));
+        assert_eq!(next(), (4, Input::Press(a)));
+        assert!(s.try_recv().is_none());
+        assert_eq!(s.held(Class::Key), [a, c]);
+    }
+
+    fn watch_buttons(dev: &Device) -> crate::InputStream {
+        dev.input_events([Button::LEFT, Button::RIGHT, Button::MIDDLE].map(CatchFilter::watch))
+            .unwrap()
+    }
+
+    fn inputs(s: &crate::InputStream, n: usize) -> Vec<Input> {
+        (0..n)
+            .filter_map(|_| s.recv_timeout(Duration::from_secs(1)))
+            .map(|e| e.input)
+            .collect()
+    }
+
+    // Closing the wildcard clears the box's table, so the entries left go on again with a state each.
+    #[test]
+    fn closing_another_stream_is_no_input() {
+        let mock = MockBox::new();
+        let dev = Device::with_mock(mock.clone());
+        let [left, right] = [Button::LEFT, Button::RIGHT].map(Usage::from);
+        let all = dev.catch_events([CatchFilter::everything()]).unwrap();
+        let s = watch_buttons(&dev);
+        mock.push_usages(0, 1, Class::Button, Direction::PRESS, &[left, right]);
+        assert_eq!(inputs(&s, 2), [Input::Press(left), Input::Press(right)]);
+        drop(all);
+        assert!(s.recv_timeout(Duration::from_millis(100)).is_none());
+        assert_eq!(s.held(Class::Button), [left, right]);
+        mock.push_usages(0, 2, Class::Button, Direction::RELEASE, &[left]);
+        assert_eq!(inputs(&s, 1), [Input::Release(right)]);
+        assert!(s.recv_timeout(Duration::from_millis(100)).is_none());
+    }
+
+    #[test]
+    fn input_while_the_box_held_no_subscription_is_one_event_each() {
+        let mock = MockBox::new();
+        let dev = Device::open_mock(mock.clone()).unwrap();
+        let [left, right, middle] = [Button::LEFT, Button::RIGHT, Button::MIDDLE].map(Usage::from);
+        let s = watch_buttons(&dev);
+        mock.push_usages(0, 1, Class::Button, Direction::PRESS, &[left, right]);
+        assert_eq!(inputs(&s, 2), [Input::Press(left), Input::Press(right)]);
+        mock.link_lost();
+        mock.hold(Class::Button, &[left, middle]);
+        assert_eq!(inputs(&s, 2), [Input::Release(right), Input::Press(middle)]);
+        assert!(s.recv_timeout(Duration::from_millis(700)).is_none());
+        assert_eq!(s.held(Class::Button), [left, middle]);
+    }
+
+    // The box sends state for an entry new to its table, so a second subscriber to a held entry gets none.
+    #[test]
+    fn a_second_stream_starts_from_the_last_state_the_first_had() {
+        let mock = MockBox::new();
+        let dev = Device::open_mock(mock.clone()).unwrap();
+        let keys = || {
+            dev.catch_events([CatchFilter::watch_class(Class::Key)])
+                .unwrap()
+        };
+        let a = Usage::from(Key::A);
+        let first = keys();
+        mock.push_usages(0, 9, Class::Key, Direction::PRESS, &[a]);
+        assert!(first.recv_timeout(Duration::from_secs(1)).is_some());
+        let second = keys();
+        let Some(CatchEvent::Usages(u)) = second.try_recv() else {
+            panic!("no state");
+        };
+        assert_eq!((u.direction, &u.usages[..]), (Direction::Both, &[a][..]));
+        assert_eq!(first.try_recv(), None);
+        // It lists the usages the stream asked for, as every later one does.
+        let b = CatchFilter::watch(Key::B).on_press();
+        let b = dev.catch_events([b]).unwrap();
+        assert!(matches!(b.try_recv(), Some(CatchEvent::Usages(u)) if u.usages.is_empty()));
+        // Once the box lets the session go, what it last reported no longer holds.
+        mock.link_lost();
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(keys().try_recv(), None);
+    }
+
+    // The box sends a new subscription its state, so an old one's isn't told ahead of it.
+    #[test]
+    fn a_state_lasts_as_long_as_its_subscription() {
+        let mock = MockBox::new();
+        let dev = Device::open_mock(mock.clone()).unwrap();
+        let [a, b] = [Key::A, Key::B].map(Usage::from);
+        let keys = || {
+            dev.catch_events([CatchFilter::watch_class(Class::Key)])
+                .unwrap()
+        };
+        let hold = |s: &crate::EventStream| {
+            mock.push_usages(0, 1, Class::Key, Direction::PRESS, &[a, b]);
+            assert!(s.recv_timeout(Duration::from_secs(1)).is_some());
+        };
+
+        let first = keys();
+        hold(&first);
+        drop(first);
+        let (_on, second) = (keys(), keys());
+        assert_eq!(second.try_recv(), None, "the last stream closed");
+        hold(&second);
+        dev.reset().unwrap();
+        let (_on, second) = (keys(), keys());
+        assert_eq!(second.try_recv(), None, "a reset");
+    }
+
+    // A wider capture changes an entry the box has, which brings no state from it.
+    #[test]
+    fn a_stream_that_widens_a_capture_starts_with_the_state() {
+        let mock = MockBox::new();
+        let dev = Device::with_mock(mock.clone());
+        let all = |capture| CatchFilter::everything().with_capture(capture);
+        let narrow = started(&dev, [all(Capture::First(16))]);
+        let a = Usage::from(Key::A);
+        mock.push_usages(0, 1, Class::Key, Direction::PRESS, &[a]);
+        assert!(narrow.recv_timeout(Duration::from_secs(1)).is_some());
+        let whole = dev.catch_events([all(Capture::Whole)]).unwrap();
+        let state = whole.try_iter().find_map(|e| match e {
+            CatchEvent::Usages(u) if u.class == Class::Key => Some(u),
+            _ => None,
+        });
+        let u = state.expect("no state");
+        assert_eq!((u.direction, &u.usages[..]), (Direction::Both, &[a][..]));
     }
 
     #[test]

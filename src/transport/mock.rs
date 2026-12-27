@@ -14,7 +14,7 @@ type Responder = Box<dyn Fn(FrameType, u8, &[u8]) -> Vec<u8> + Send + Sync>;
 
 struct Inner {
     inbound: VecDeque<u8>,
-    outbound: Vec<u8>,
+    writes: Vec<Vec<u8>>,
     out_decoder: FrameDecoder,
     responder: Option<Responder>,
 }
@@ -29,7 +29,7 @@ impl std::fmt::Debug for MockTransport {
         let inner = self.inner.lock();
         f.debug_struct("MockTransport")
             .field("inbound_len", &inner.inbound.len())
-            .field("outbound_len", &inner.outbound.len())
+            .field("writes", &inner.writes.len())
             .field("has_responder", &inner.responder.is_some())
             .finish()
     }
@@ -46,7 +46,7 @@ impl MockTransport {
         MockTransport {
             inner: Mutex::new(Inner {
                 inbound: VecDeque::new(),
-                outbound: Vec::new(),
+                writes: Vec::new(),
                 out_decoder: FrameDecoder::new(),
                 responder: None,
             }),
@@ -63,6 +63,10 @@ impl MockTransport {
         mock
     }
 
+    pub(crate) fn writes(&self) -> Vec<Vec<u8>> {
+        self.inner.lock().writes.clone()
+    }
+
     pub(crate) fn push_bytes(&self, bytes: &[u8]) {
         self.inner.lock().inbound.extend(bytes.iter().copied());
         self.readable.notify_all();
@@ -77,7 +81,7 @@ impl MockTransport {
 impl Transport for MockTransport {
     fn write_all(&self, buf: &[u8]) -> io::Result<()> {
         let mut inner = self.inner.lock();
-        inner.outbound.extend_from_slice(buf);
+        inner.writes.push(buf.to_vec());
 
         if inner.responder.is_some() {
             let Inner {

@@ -1,5 +1,5 @@
-//! `RESP(FIRMWARE)` decoding (§4.16) and staged-image chunk sequencing. Byte vectors come from the
-//! firmware's `ota_proto.h` and `control-protocol.md` §4.16, not from this decoder's expectations.
+//! `RESP(FIRMWARE)` decoding (§4.16) and staged-image chunk sequencing. Byte vectors come from
+//! the protocol, not from this decoder's expectations.
 
 use crate::device::update::{ChunkPlan, begin_body};
 use crate::protocol::opcode::{OTA_CHUNK, OTA_OP_DATA, Q_FIRMWARE};

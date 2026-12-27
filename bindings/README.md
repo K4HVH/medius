@@ -67,7 +67,7 @@ import medius
 with medius.Device.find() as dev:
     print(dev.query_version())
     dev.move_rel(100, -50)
-    dev.press(medius.Usage.button(medius.Button.LEFT))
+    dev.press(medius.Button.LEFT)
     with dev.input_events(medius.CatchFilter.all_input()) as events:
         for event in events:
             ...
@@ -85,11 +85,11 @@ The bindings cover the whole API. They differ from Rust in three places:
 | | Rust | C | Python |
 |---|---|---|---|
 | Errors | `Result` | a `MediusStatus`, detail in `medius_last_error_message()` | raises `MediusError` |
-| Usages | any `impl Into<Usage>`: `press(Button::LEFT)` | a built value: `medius_usage_button(...)` | a built value: `Usage.button(...)` |
+| Controls | any `impl Into<Usage>`, `Into<LockTarget>`, `Into<OutputTarget>` or `Into<ClipSource>`: `press(Button::LEFT)` | a built value: `medius_usage_button(...)`, `medius_lock_target_*(...)`, `medius_output_target_*(...)`, `medius_clip_source_*(...)` | the enum member: `press(Button.LEFT)` |
 | Async | `AsyncDevice` (feature `async`) | none: use a thread, or `try_recv` / `recv_timeout` | none: `asyncio.to_thread`, or `try_recv` / `recv_timeout` |
 
 The direct verbs (`press`, `force_release`, `move_rel`, …) keep their names, except Rust's `release`,
-which is `soft_release` in C and Python.
+which is `soft_release` in C and Python. In C, `medius_device_release_output` ends an output.
 
 ## Packages
 

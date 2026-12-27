@@ -472,7 +472,7 @@ mod mock_roundtrip {
             device.link.desired().lock().held_rewrites().is_empty(),
             "opt-off must clear held rewrites so a re-enable cannot resurrect them"
         );
-        // The box's table clears too (usbdev_set_imperfect_allowed): RESP(REWRITE) reads empty and
+        // The box's table clears too: RESP(REWRITE) reads empty and
         // HEALTH's rewrite_on falls.
         assert!(
             device.query_rewrite().unwrap().entries.is_empty(),
@@ -549,7 +549,7 @@ mod mock_roundtrip {
 
     #[test]
     fn summary_is_in_insertion_order() {
-        // RESP(REWRITE) lists installation order (usbdev_pack_rewrite), not the most-specific-first
+        // RESP(REWRITE) lists installation order, not the most-specific-first
         // selection order.
         let device = Device::with_mock(allowed_mock());
         device

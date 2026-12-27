@@ -17,6 +17,9 @@ impl Device {
 
     /// Best-effort: rescan by VID/PID, reopen, re-apply held state, bump the `reconnects` counter.
     ///
+    /// A release, unlock or removal that failed to send is sent ahead of the held state, or of the next
+    /// command if that comes first.
+    ///
     /// If the device chip restarted meanwhile, it gets the held state once its clone is up. If the
     /// box replies on another control protocol (as after a reflash to other firmware), returns
     /// [`Error::BadProtoVer`](crate::Error::BadProtoVer) and stays disconnected.

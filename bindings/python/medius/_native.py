@@ -10,10 +10,10 @@ from pathlib import Path
 
 # The header's MEDIUS_ABI_VERSION these mirrors follow; the tests hold it to the header, and import
 # refuses a library whose medius_abi_version() reports another number.
-ABI_VERSION = 12
+ABI_VERSION = 13
 
 MEDIUS_MAX_USAGES = 256
-MEDIUS_CLIP_TRIG_MAX = 8
+MEDIUS_CLIP_TRIG_MAX = 32
 MEDIUS_CLIP_PKT_TRIG_MAX = 8
 MEDIUS_MAX_LOCKS = 256
 MEDIUS_MAX_LOG_TEXT = 512
@@ -31,6 +31,9 @@ MEDIUS_MAX_PKT_MATCH = 16
 MEDIUS_MAX_DEV_PAYLOAD = 512
 MEDIUS_MAX_TRANSFER_OUT = 501
 MEDIUS_MAX_TRANSFER_REPLY = 65536
+MEDIUS_ALL_INPUT_FILTERS = 8
+MEDIUS_PAD_EFFECT_BYTES = 11
+MEDIUS_PAD_DURATION_NONE = 0xFFFF
 
 # CATCH wildcard sentinels.
 MEDIUS_CATCH_CLASS_ANY = 0xFF
@@ -43,6 +46,7 @@ MEDIUS_CLOCK_RATE_NONE = -0x80000000
 u8 = ctypes.c_uint8
 u16 = ctypes.c_uint16
 u32 = ctypes.c_uint32
+f64 = ctypes.c_double
 u64 = ctypes.c_uint64
 i16 = ctypes.c_int16
 i32 = ctypes.c_int32
@@ -63,15 +67,40 @@ class MediusPortInfo(ctypes.Structure):
 
 
 class MediusMotion(ctypes.Structure):
-    _fields_ = [("kind", u8), ("dx", i16), ("dy", i16), ("wheel", i16), ("pan", i16)]
+    _fields_ = [
+        ("kind", u8),
+        ("dx", i16),
+        ("dy", i16),
+        ("wheel", i16),
+        ("pan", i16),
+        ("id", u8),
+        ("x", i32),
+        ("y", i32),
+        ("z", i32),
+    ]
 
 
 class MediusUsage(ctypes.Structure):
     _fields_ = [("kind", u8), ("id", u16)]
 
 
+class MediusClipSource(ctypes.Structure):
+    _fields_ = [("kind", u8), ("usage", MediusUsage), ("id", u16)]
+
+
 class MediusClipTrigger(ctypes.Structure):
-    _fields_ = [("on", MediusUsage), ("edge", u8), ("action", u8), ("consume", u8)]
+    _fields_ = [
+        ("on", MediusClipSource),
+        ("level", i32),
+        ("edge", u8),
+        ("action", u8),
+        ("consume", u8),
+        ("once_per_run", u8),
+    ]
+
+
+class MediusClipTriggers(ctypes.Structure):
+    _fields_ = [("n", u16), ("entries", MediusClipTrigger * MEDIUS_CLIP_TRIG_MAX)]
 
 
 class MediusClipPacketTrigger(ctypes.Structure):
@@ -93,20 +122,38 @@ class MediusClipPacketTrigger(ctypes.Structure):
 
 class MediusClipSettings(ctypes.Structure):
     _fields_ = [
-        ("autolock_bits", u8),
+        ("autolock_bits", u16),
         ("loop_", u8),
         ("retain", u8),
         ("finalized", u8),
         ("ride", u8),
-        ("triggers", MediusClipTrigger * MEDIUS_CLIP_TRIG_MAX),
-        ("n", u8),
         ("packet_triggers", MediusClipPacketTrigger * MEDIUS_CLIP_PKT_TRIG_MAX),
         ("packet_n", u8),
     ]
 
 
 class MediusLockTarget(ctypes.Structure):
-    _fields_ = [("kind", u8), ("usage", MediusUsage)]
+    _fields_ = [("kind", u8), ("usage", MediusUsage), ("id", u16)]
+
+
+class MediusOutputTarget(ctypes.Structure):
+    _fields_ = [("kind", u8), ("id", u16)]
+
+
+class MediusTriggerEffect(ctypes.Structure):
+    _fields_ = [("kind", u8), ("start", u8), ("end", u8), ("strength", u8), ("hz", u8)]
+
+
+class MediusOutputValue(ctypes.Structure):
+    _fields_ = [
+        ("kind", u8),
+        ("level", i32),
+        ("on", u8),
+        ("r", u8),
+        ("g", u8),
+        ("b", u8),
+        ("effect", MediusTriggerEffect),
+    ]
 
 
 class MediusVersion(ctypes.Structure):
@@ -158,6 +205,7 @@ class MediusHealth(ctypes.Structure):
         ("rewrite_on", u8),
         ("patch_on", u8),
         ("transform_on", u8),
+        ("pad_attached", u8),
     ]
 
 
@@ -202,6 +250,18 @@ class MediusKbdCaps(ctypes.Structure):
         ("has_consumer", u8),
         ("has_system", u8),
         ("has_report_id", u8),
+        ("lights", u64),
+    ]
+
+
+class MediusPadCaps(ctypes.Structure):
+    _fields_ = [
+        ("kind", u8),
+        ("buttons", u64),
+        ("axes", u8),
+        ("motion", u8),
+        ("touch", u8),
+        ("outputs", u16),
     ]
 
 
@@ -211,6 +271,7 @@ class MediusCaps(ctypes.Structure):
         ("keyboard", MediusKbdCaps),
         ("mouse_change_driven", u8),
         ("kbd_change_driven", u8),
+        ("pad", MediusPadCaps),
     ]
 
 
@@ -238,6 +299,8 @@ class MediusStats(ctypes.Structure):
         ("relay_drops", u32),
         ("session", u16),
         ("host_restarts", u16),
+        ("audio_in_drops", u32),
+        ("audio_out_drops", u32),
     ]
 
 
@@ -375,6 +438,8 @@ class MediusTransform(ctypes.Structure):
         ("op", u8),
         ("source", MediusLockTarget),
         ("dest", MediusLockTarget),
+        ("level", i32),
+        ("amount", i32),
     ]
 
 
@@ -476,11 +541,64 @@ class MediusBusEvent(ctypes.Structure):
     _fields_ = [("kind", u8), ("configuration", u8), ("interface", u8), ("alt", u8)]
 
 
+class MediusPadAxisEvent(ctypes.Structure):
+    _fields_ = [
+        ("left_x", i16),
+        ("left_y", i16),
+        ("right_x", i16),
+        ("right_y", i16),
+        ("left_trigger", u16),
+        ("right_trigger", u16),
+    ]
+
+
+class MediusPadMotionEvent(ctypes.Structure):
+    _fields_ = [
+        ("gyro_x", i32),
+        ("gyro_y", i32),
+        ("gyro_z", i32),
+        ("accel_x", i32),
+        ("accel_y", i32),
+        ("accel_z", i32),
+    ]
+
+
+class MediusPadTouchEvent(ctypes.Structure):
+    _fields_ = [("finger", u8), ("down", u8), ("x", u16), ("y", u16)]
+
+
+class MediusPadEffect(ctypes.Structure):
+    _fields_ = [
+        ("kind", u8),
+        ("start", u8),
+        ("end", u8),
+        ("strength", u8),
+        ("hz", u8),
+        ("raw", u8 * MEDIUS_PAD_EFFECT_BYTES),
+    ]
+
+
+class MediusPadOutputEvent(ctypes.Structure):
+    _fields_ = [
+        ("output", u8),
+        ("level", u16),
+        ("duration_ms", u16),
+        ("r", u8),
+        ("g", u8),
+        ("b", u8),
+        ("effect", MediusPadEffect),
+    ]
+
+
 class MediusCatchEventData(ctypes.Union):
     _fields_ = [
         ("motion", MediusMotionEvent),
         ("usages", MediusUsageEvent),
         ("traffic", MediusTrafficEvent),
+        ("pad_axes", MediusPadAxisEvent),
+        ("pad_motion", MediusPadMotionEvent),
+        ("pad_touch", MediusPadTouchEvent),
+        ("pad_output", MediusPadOutputEvent),
     ]
 
 
@@ -498,6 +616,9 @@ class MediusInputEvent(ctypes.Structure):
         ("dy", i16),
         ("dz", i16),
         ("pan", i16),
+        ("pad_axes", MediusPadAxisEvent),
+        ("pad_motion", MediusPadMotionEvent),
+        ("pad_touch", MediusPadTouchEvent),
     ]
 
 
@@ -582,6 +703,7 @@ _decl("medius_device_open_for_update", i32, [ctypes.c_char_p, PHANDLE])
 _decl("medius_device_is_update_only", ctypes.c_bool, [HANDLE])
 _decl("medius_device_find_mouse_box", i32, [PHANDLE])
 _decl("medius_device_find_keyboard_box", i32, [PHANDLE])
+_decl("medius_device_find_pad_box", i32, [PHANDLE])
 _decl("medius_device_clone", HANDLE, [HANDLE])
 _decl("medius_device_free", None, [HANDLE])
 _decl("medius_find_ports", usize, [ctypes.POINTER(MediusPortInfo), usize, ctypes.POINTER(usize)])
@@ -596,10 +718,18 @@ _decl("medius_device_pan_now", i32, [HANDLE, i16])
 _decl("medius_device_flush_motion", i32, [HANDLE])
 _decl("medius_device_discard_motion", i32, [HANDLE])
 _decl("medius_device_move_axis", i32, [HANDLE, MediusMotion, u8, u8])
+for _now in ("", "_now"):
+    _decl(f"medius_device_move_stick{_now}", i32, [HANDLE, u8, i32, i32])
+    _decl(f"medius_device_move_trigger{_now}", i32, [HANDLE, u8, i32])
+    _decl(f"medius_device_move_gyro{_now}", i32, [HANDLE, i32, i32, i32])
+    _decl(f"medius_device_move_accel{_now}", i32, [HANDLE, i32, i32, i32])
+    _decl(f"medius_device_move_finger{_now}", i32, [HANDLE, u8, u16, u16])
 _decl("medius_device_inject", i32, [HANDLE, MediusUsage, u8])
 _decl("medius_device_press", i32, [HANDLE, MediusUsage])
 _decl("medius_device_soft_release", i32, [HANDLE, MediusUsage])
 _decl("medius_device_force_release", i32, [HANDLE, MediusUsage])
+_decl("medius_device_output", i32, [HANDLE, MediusOutputTarget, MediusOutputValue])
+_decl("medius_device_release_output", i32, [HANDLE, MediusOutputTarget])
 _decl("medius_device_lock", i32, [HANDLE, MediusLockTarget, u8])
 _decl("medius_device_unlock", i32, [HANDLE, MediusLockTarget, u8])
 _decl("medius_device_lock_all", i32, [HANDLE, u8, u8])
@@ -630,6 +760,7 @@ _decl("medius_device_query_rate", i32, [HANDLE, ctypes.POINTER(MediusRate)])
 _decl("medius_device_query_stats", i32, [HANDLE, ctypes.POINTER(MediusStats)])
 _decl("medius_device_query_locks", i32, [HANDLE, ctypes.POINTER(MediusLocks)])
 _decl("medius_device_query_bearing", i32, [HANDLE, ctypes.POINTER(MediusBearing)])
+_decl("medius_device_query_clip_triggers", i32, [HANDLE, ctypes.POINTER(MediusClipTriggers)])
 _decl("medius_device_query_catch", i32, [HANDLE, ctypes.POINTER(MediusCatchState)])
 _decl("medius_device_query_imperfect", i32, [HANDLE, ctypes.POINTER(MediusImperfectStatus)])
 _decl(
@@ -686,8 +817,9 @@ _decl("medius_device_query_patch_entry", i32, [HANDLE, u8, ctypes.POINTER(Medius
 _decl("medius_device_transform", i32, [HANDLE, ctypes.POINTER(MediusTransform)])
 _decl("medius_device_untransform", i32, [HANDLE, ctypes.POINTER(MediusTransform)])
 _decl("medius_device_clear_transforms", i32, [HANDLE])
-_decl("medius_device_transform_swap", i32, [HANDLE, u8, u8])
+_decl("medius_device_transform_swap", i32, [HANDLE, MediusLockTarget, MediusLockTarget])
 _decl("medius_device_transform_remap", i32, [HANDLE, MediusLockTarget, MediusLockTarget])
+_decl("medius_device_transform_copy", i32, [HANDLE, MediusLockTarget, MediusLockTarget])
 _decl("medius_device_query_transforms", i32, [HANDLE, ctypes.POINTER(MediusTransforms)])
 
 _decl("medius_default_query_timeout_ms", u32, [])
@@ -702,11 +834,51 @@ _decl("medius_last_error_update", c_bool, [ctypes.POINTER(MediusUpdateError)])
 _decl("medius_usage_button", MediusUsage, [u8])
 _decl("medius_usage_key", MediusUsage, [u8])
 _decl("medius_usage_media", MediusUsage, [u16])
+_decl("medius_usage_pad_button", MediusUsage, [u8])
+_decl("medius_usage_pad_touch", MediusUsage, [u8])
+_decl("medius_usage_key_light", MediusUsage, [u8])
 _decl("medius_motion_cursor", MediusMotion, [i16, i16])
 _decl("medius_motion_wheel", MediusMotion, [i16])
 _decl("medius_motion_pan", MediusMotion, [i16])
+_decl("medius_motion_stick", MediusMotion, [u8, i32, i32])
+_decl("medius_motion_trigger", MediusMotion, [u8, i32])
+_decl("medius_motion_gyro", MediusMotion, [i32, i32, i32])
+_decl("medius_motion_accel", MediusMotion, [i32, i32, i32])
+_decl("medius_motion_finger", MediusMotion, [u8, u16, u16])
 _decl("medius_lock_target_axis", MediusLockTarget, [u8])
 _decl("medius_lock_target_usage", MediusLockTarget, [MediusUsage])
+_decl("medius_lock_target_pad_axis", MediusLockTarget, [u8])
+_decl("medius_lock_target_pad_motion", MediusLockTarget, [u8])
+_decl("medius_lock_target_pad_motor", MediusLockTarget, [u8])
+_decl("medius_lock_target_pad_haptic", MediusLockTarget, [u8])
+_decl("medius_lock_target_pad_touch_axis", MediusLockTarget, [u8])
+_decl("medius_lock_target_pad_light", MediusLockTarget, [u8])
+_decl("medius_lock_target_pad_effect", MediusLockTarget, [u8])
+_decl("medius_output_target_pad_motor", MediusOutputTarget, [u8])
+_decl("medius_output_target_pad_trigger", MediusOutputTarget, [u8])
+_decl("medius_output_target_pad_light", MediusOutputTarget, [u8])
+_decl("medius_output_target_key_light", MediusOutputTarget, [u8])
+_decl("medius_output_value_level", MediusOutputValue, [i32])
+_decl("medius_output_value_on", MediusOutputValue, [c_bool])
+_decl("medius_output_value_colour", MediusOutputValue, [u8, u8, u8])
+_decl("medius_output_value_effect", MediusOutputValue, [MediusTriggerEffect])
+_decl("medius_trigger_effect_off", MediusTriggerEffect, [])
+_decl("medius_trigger_effect_feedback", MediusTriggerEffect, [u8, u8, u8])
+_decl("medius_trigger_effect_weapon", MediusTriggerEffect, [u8, u8, u8])
+_decl("medius_trigger_effect_vibration", MediusTriggerEffect, [u8, u8, u8, u8])
+_decl("medius_transform_remap", MediusTransform, [MediusLockTarget, MediusLockTarget])
+_decl("medius_transform_copy", MediusTransform, [MediusLockTarget, MediusLockTarget])
+_decl("medius_transform_swap", MediusTransform, [MediusLockTarget, MediusLockTarget])
+_decl("medius_transform_past", MediusTransform, [MediusTransform, i32])
+_decl("medius_transform_amount", MediusTransform, [MediusTransform, i32])
+_decl("medius_transform_scaled", MediusTransform, [MediusTransform, f64])
+_decl("medius_clip_source_usage", MediusClipSource, [MediusUsage])
+_decl("medius_clip_source_axis", MediusClipSource, [u8])
+_decl("medius_clip_source_pad_axis", MediusClipSource, [u8])
+_decl("medius_clip_source_pad_motion", MediusClipSource, [u8])
+_decl("medius_clip_source_pad_touch_axis", MediusClipSource, [u8])
+_decl("medius_clip_source_pad_output", MediusClipSource, [u8])
+_decl("medius_clip_source_bus", MediusClipSource, [u8])
 _decl("medius_locks_is_locked", c_bool, [ctypes.POINTER(MediusLocks), MediusLockTarget, u8])
 _decl("medius_locks_scale_of", i16, [ctypes.POINTER(MediusLocks), MediusLockTarget, u8])
 _decl("medius_rate_native_hz", c_bool, [MediusRate, ctypes.POINTER(ctypes.c_float)])
@@ -715,7 +887,13 @@ _decl("medius_catch_filter_watch", MediusCatchFilter, [MediusUsage])
 _decl("medius_catch_filter_watch_axis", MediusCatchFilter, [u8])
 _decl("medius_catch_filter_watch_class", MediusCatchFilter, [u8])
 _decl("medius_catch_filter_watch_axes", MediusCatchFilter, [])
-_decl("medius_catch_filter_all_input", None, [ctypes.POINTER(MediusCatchFilter)])
+_decl("medius_catch_filter_watch_pad_axis", MediusCatchFilter, [u8])
+_decl("medius_catch_filter_watch_pad_axes", MediusCatchFilter, [])
+_decl("medius_catch_filter_watch_pad_motion", MediusCatchFilter, [u8])
+_decl("medius_catch_filter_watch_pad_motions", MediusCatchFilter, [])
+_decl("medius_catch_filter_watch_pad_output", MediusCatchFilter, [u8])
+_decl("medius_catch_filter_watch_pad_outputs", MediusCatchFilter, [])
+_decl("medius_catch_filter_all_input", usize, [ctypes.POINTER(MediusCatchFilter), usize])
 _decl("medius_catch_filter_traffic", MediusCatchFilter, [u8, u16])
 _decl("medius_catch_filter_traffic_class", MediusCatchFilter, [u8])
 _decl("medius_catch_filter_everything", MediusCatchFilter, [])
@@ -756,6 +934,7 @@ _decl("medius_traffic_event_zlp", c_bool, [ctypes.POINTER(MediusTrafficEvent)])
 _decl("medius_clip_status_is_held", c_bool, [ctypes.POINTER(MediusClipStatus), MediusUsage])
 _decl("medius_caps_has_mouse", c_bool, [MediusCaps])
 _decl("medius_caps_has_keyboard", c_bool, [MediusCaps])
+_decl("medius_caps_has_pad", c_bool, [MediusCaps])
 _decl("medius_caps_is_composite", c_bool, [MediusCaps])
 _decl("medius_device_info_is_cloned", c_bool, [MediusDeviceInfo])
 
@@ -822,6 +1001,14 @@ _decl("medius_clip_frame_edge", i32, [HANDLE, MediusUsage, u8])
 _decl("medius_clip_frame_press", i32, [HANDLE, MediusUsage])
 _decl("medius_clip_frame_release", i32, [HANDLE, MediusUsage])
 _decl("medius_clip_frame_force_release", i32, [HANDLE, MediusUsage])
+for _kind in ("frame", "builder"):
+    _decl(f"medius_clip_{_kind}_move_stick", i32, [HANDLE, u8, i32, i32])
+    _decl(f"medius_clip_{_kind}_move_trigger", i32, [HANDLE, u8, i32])
+    _decl(f"medius_clip_{_kind}_move_gyro", i32, [HANDLE, i32, i32, i32])
+    _decl(f"medius_clip_{_kind}_move_accel", i32, [HANDLE, i32, i32, i32])
+    _decl(f"medius_clip_{_kind}_move_finger", i32, [HANDLE, u8, u16, u16])
+    _decl(f"medius_clip_{_kind}_output", i32, [HANDLE, MediusOutputTarget, MediusOutputValue])
+    _decl(f"medius_clip_{_kind}_release_output", i32, [HANDLE, MediusOutputTarget])
 _decl("medius_clip_frame_raw", i32, [HANDLE, u8, u8, ctypes.POINTER(u8), usize])
 _decl("medius_clip_frame_transfer", i32, [HANDLE, u8, MediusSetup, ctypes.POINTER(u8), usize])
 _decl("medius_clip_frame_byte_len", usize, [HANDLE])
@@ -843,12 +1030,13 @@ _decl("medius_clip_builder_frame", i32, [HANDLE, HANDLE])
 _decl("medius_device_clip", i32, [HANDLE, PHANDLE])
 _decl("medius_clip_free", None, [HANDLE])
 _decl("medius_clip_append", i32, [HANDLE, HANDLE])
-_decl("medius_clip_set_autolock", i32, [HANDLE, ctypes.POINTER(u8), usize])
+_decl("medius_clip_set_autolock", i32, [HANDLE, u16])
 _decl("medius_clip_set_loop", i32, [HANDLE, u8])
 _decl("medius_clip_set_retain", i32, [HANDLE, u8])
 _decl("medius_clip_set_ride", i32, [HANDLE, u8])
 _decl("medius_clip_bind", i32, [HANDLE, MediusClipTrigger])
-_decl("medius_clip_unbind", i32, [HANDLE, MediusUsage, u8])
+_decl("medius_clip_unbind", i32, [HANDLE, MediusClipSource, u8])
+_decl("medius_clip_unbind_past", i32, [HANDLE, MediusClipSource, u8, i32])
 _decl("medius_clip_bind_packet", i32, [HANDLE, ctypes.POINTER(MediusClipPacketTrigger)])
 _decl("medius_clip_unbind_packet", i32, [HANDLE, ctypes.POINTER(MediusClipPacketTrigger)])
 _decl("medius_clip_clear_triggers", i32, [HANDLE])
@@ -890,6 +1078,7 @@ if HAS_MOCK:
     _decl("medius_mock_set_caps", None, [HANDLE, MediusCaps])
     _decl("medius_mock_set_mouse_caps", None, [HANDLE, MediusMouseCaps])
     _decl("medius_mock_set_kbd_caps", None, [HANDLE, MediusKbdCaps])
+    _decl("medius_mock_set_pad_caps", None, [HANDLE, MediusPadCaps])
     _decl("medius_mock_set_rate", None, [HANDLE, MediusRate])
     _decl("medius_mock_set_stats", None, [HANDLE, MediusStats])
     _decl("medius_mock_set_locks", None, [HANDLE, MediusLocks])
@@ -904,6 +1093,7 @@ if HAS_MOCK:
     _decl("medius_mock_set_spread_learned", None, [HANDLE, u32])
     _decl("medius_mock_set_clip_status", None, [HANDLE, MediusClipStatus])
     _decl("medius_mock_set_clip_settings", None, [HANDLE, MediusClipSettings])
+    _decl("medius_mock_set_clip_triggers", None, [HANDLE, MediusClipTriggers])
     _decl(
         "medius_mock_clip_packet",
         c_bool,
@@ -925,6 +1115,10 @@ if HAS_MOCK:
         None,
         [HANDLE, u8, u32, u8, ctypes.POINTER(MediusTrafficEvent)],
     )
+    _decl("medius_mock_push_pad_axes", None, [HANDLE, u8, u32, MediusPadAxisEvent])
+    _decl("medius_mock_push_pad_motion", None, [HANDLE, u8, u32, MediusPadMotionEvent])
+    _decl("medius_mock_push_pad_touch", None, [HANDLE, u8, u32, MediusPadTouchEvent])
+    _decl("medius_mock_push_pad_output", None, [HANDLE, u8, u32, MediusPadOutputEvent])
     _decl("medius_mock_recorded", usize, [HANDLE])
     _decl("medius_mock_saw", c_bool, [HANDLE, u8])
     _decl("medius_mock_clear_recorded", None, [HANDLE])

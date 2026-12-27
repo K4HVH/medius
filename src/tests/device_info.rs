@@ -72,9 +72,16 @@ fn decode_device_info_exact_bytes() {
     assert_eq!(format!("{h}"), "046D:C08B");
 }
 
+// A mouse's CAPS reply; the keyboard and controller fields read zero.
+fn caps_reply(n_buttons: u8, axis_flags: u8, n_hid: u8) -> [u8; 29] {
+    let mut p = [0; 29];
+    p[..4].copy_from_slice(&[3, n_buttons, axis_flags, n_hid]);
+    p
+}
+
 #[test]
 fn decode_caps_exact_bytes() {
-    let p = [3u8, 5, 0x07, 2, 0, 0, 0];
+    let p = caps_reply(5, 0x07, 2);
     let Some(Resp::Caps(c)) = parse_resp(&p) else {
         panic!("expected Caps");
     };
@@ -84,14 +91,14 @@ fn decode_caps_exact_bytes() {
     assert!(!c.mouse.has_report_id);
     assert_eq!(c.mouse.n_hid, 2);
     assert!(c.is_composite());
-    assert!(c.has_mouse() && !c.has_keyboard());
+    assert!(c.has_mouse() && !c.has_keyboard() && !c.has_pad());
     assert!(!c.mouse_change_driven && !c.kbd_change_driven);
 }
 
 #[test]
 fn decode_caps_reports_ac_pan_and_a_wide_button_count() {
     // axis flags 0x17 = X|Y|WHEEL|PAN (0x10); n_buttons past the five named ones.
-    let p = [3u8, 16, 0x17, 1, 0, 0, 0];
+    let p = caps_reply(16, 0x17, 1);
     let Some(Resp::Caps(c)) = parse_resp(&p) else {
         panic!("expected Caps");
     };
@@ -148,7 +155,7 @@ fn decode_stats_exact_bytes_with_saturation() {
     let p = [
         5u8, 0x04, 0x03, 0x02, 0x01, 0xFF, 0xFF, 0x0A, 0x00, 0xFF, 0x02, 0xFF, 0xFF, 0x07, 0x00,
         0x09, 0x00, 0xEF, 0xBE, 0xAD, 0xDE, 0x04, 0x03, 0x02, 0x01, 0x0D, 0x0C, 0x0B, 0x0A, 0xEF,
-        0xBE, 0xFF, 0xFF,
+        0xBE, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
     ];
     let Some(Resp::Stats(s)) = parse_resp(&p) else {
         panic!("expected Stats");
@@ -166,6 +173,8 @@ fn decode_stats_exact_bytes_with_saturation() {
     assert_eq!(s.relay_drops, 0x0A0B_0C0D);
     assert_eq!(s.session, 0xBEEF);
     assert_eq!(s.host_restarts, 0xFFFF);
+    assert_eq!(s.audio_in_drops, 1);
+    assert_eq!(s.audio_out_drops, u32::MAX);
 }
 
 #[test]
@@ -180,11 +189,12 @@ fn health_rate_confident_bit_roundtrips() {
 #[test]
 fn truncated_payloads_decode_to_none() {
     assert!(parse_resp(&[2, 0, 0]).is_none()); // DEVICE_INFO needs 11
-    assert!(parse_resp(&[3, 5]).is_none()); // CAPS needs 4
+    assert!(parse_resp(&[3u8; 20]).is_none()); // CAPS needs 21
     assert!(parse_resp(&[4, 0xE8, 0x03]).is_none()); // RATE needs 6
     assert!(parse_resp(&[5, 0, 0, 0]).is_none());
     assert!(parse_resp(&[5u8; 17]).is_none()); // the v8 STATS reply is short now
     assert!(parse_resp(&[5u8; 25]).is_none()); // and so is one that stops before relay_drops
     assert!(parse_resp(&[5u8; 29]).is_none()); // and one that stops before session
     assert!(parse_resp(&[5u8; 31]).is_none());
+    assert!(parse_resp(&[5u8; 40]).is_none());
 }

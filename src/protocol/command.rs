@@ -1,33 +1,31 @@
 use super::opcode::{
-    CLIP_PKT_TRIG_HDR, INJ_MOTION_CURSOR, INJ_MOTION_PAN, INJ_MOTION_WHEEL, OPT_BEARING, OPT_EMIT,
-    OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE, OPT_NAME, OPT_RENDER, OPT_SPREAD, PATCH_APPLY,
-    PATCH_CLEAR, XFER_REQ_HDR,
+    CLIP_PKT_TRIG_HDR, OPT_BEARING, OPT_EMIT, OPT_EXACT_POLL, OPT_IMPERFECT, OPT_MOVE_RIDE,
+    OPT_NAME, OPT_RENDER, OPT_SPREAD, OUT_RELEASE, OUT_SET, PATCH_APPLY, PATCH_CLEAR, XFER_REQ_HDR,
 };
-use crate::types::{Direction, Setup};
+use crate::types::{Direction, Motion, Setup};
 
-/// `MOVE` cursor (§3.1): `[motion=0][dx i16 LE][dy i16 LE][flags u8]`, no clamp (firmware clamps with carry).
-pub fn move_cursor_payload(dx: i16, dy: i16, flags: u8) -> [u8; 6] {
-    let dx = dx.to_le_bytes();
-    let dy = dy.to_le_bytes();
-    [INJ_MOTION_CURSOR, dx[0], dx[1], dy[0], dy[1], flags]
+/// `MOVE` (§3.1): `[motion u8][fields][flags u8]`, no clamp (the box clamps, and carries a mouse axis's
+/// remainder).
+pub fn move_payload(motion: Motion, flags: u8) -> Vec<u8> {
+    let mut v = motion.fields();
+    v.push(flags);
+    v
 }
 
-/// `MOVE` wheel (§3.1): `[motion=1][dz i16 LE][flags u8]`, no clamp (firmware paces across frames with carry).
-pub fn move_wheel_payload(dz: i16, flags: u8) -> [u8; 4] {
-    let d = dz.to_le_bytes();
-    [INJ_MOTION_WHEEL, d[0], d[1], flags]
-}
-
-/// `MOVE` AC Pan (§3.1): `[motion=2][dpan i16 LE][flags u8]`, no clamp (firmware paces across frames with carry).
-pub fn move_pan_payload(dpan: i16, flags: u8) -> [u8; 4] {
-    let d = dpan.to_le_bytes();
-    [INJ_MOTION_PAN, d[0], d[1], flags]
-}
-
-/// `INJECT` (§3.2): `[class u8][id u16 LE][action u8]`; class 0 button / 1 key / 2 media; tri-state action.
+/// `INJECT`: `[class u8][id u16 LE][action u8]`; class 0 button / 1 key / 2 media / 12 controller button / 15
+/// finger; tri-state action.
 pub fn inject_payload(class: u8, id: u16, action: u8) -> [u8; 4] {
     let u = id.to_le_bytes();
     [class, u[0], u[1], action]
+}
+
+/// `OUTPUT` (§3.17): `[class u8][id u16 LE][action u8][data]`; `None` releases, with no data.
+pub fn output_payload(class: u8, id: u16, data: Option<&[u8]>) -> Vec<u8> {
+    let u = id.to_le_bytes();
+    let action = if data.is_some() { OUT_SET } else { OUT_RELEASE };
+    let mut v = vec![class, u[0], u[1], action];
+    v.extend_from_slice(data.unwrap_or_default());
+    v
 }
 
 /// `QUERY` (§3.5): `[what u8]`; 0 = VERSION, 1 = HEALTH.
@@ -49,7 +47,7 @@ pub fn lock_payload(class: u8, usage: u16, direction: u8, scale: i16) -> [u8; 6]
 
 /// `CATCH` (§3.9): `[class u8][id u16 LE][dir u8][state u8][snaplen u8]`; add or remove one
 /// subscription entry. A blanket `state = 0` (every class, every id) clears the whole table.
-pub fn catch_payload(class: u8, id: u16, direction: u8, state: u8, snaplen: u8) -> [u8; 6] {
+pub const fn catch_payload(class: u8, id: u16, direction: u8, state: u8, snaplen: u8) -> [u8; 6] {
     let i = id.to_le_bytes();
     [class, i[0], i[1], direction, state, snaplen]
 }
@@ -98,15 +96,26 @@ pub fn clip_op_payload(op: u8) -> [u8; 1] {
     [op]
 }
 
-/// `CLIP_SET` (§3.11): `[id u8][value u8]`; an OPTION-shaped clip scalar setting (`CLIP_SET_*`).
-pub fn clip_set_payload(id: u8, value: u8) -> [u8; 2] {
-    [id, value]
+/// `CLIP_SET`: `[id u8][value u16 LE]`; a clip scalar setting (`CLIP_SET_*`).
+pub fn clip_set_payload(id: u8, value: u16) -> [u8; 3] {
+    let v = value.to_le_bytes();
+    [id, v[0], v[1]]
 }
 
-/// `CLIP_TRIGGER` (§3.11): `[class u8][id u16 LE][edge u8][action u8][flags u8]`; add/remove one binding.
-pub fn clip_trigger_payload(class: u8, id: u16, edge: u8, action: u8, flags: u8) -> [u8; 6] {
+/// `CLIP_TRIGGER` (§3.11): `[class u8][id u16 LE][edge u8][action u8][flags u8]`, then `[level i32 LE]`
+/// for a control with a number; add/remove one binding.
+pub fn clip_trigger_payload(
+    class: u8,
+    id: u16,
+    edge: u8,
+    action: u8,
+    flags: u8,
+    level: Option<i32>,
+) -> Vec<u8> {
     let u = id.to_le_bytes();
-    [class, u[0], u[1], edge, action, flags]
+    let mut v = vec![class, u[0], u[1], edge, action, flags];
+    v.extend(level.into_iter().flat_map(i32::to_le_bytes));
+    v
 }
 
 /// `CLIP_TRIGGER` with a traffic class, which makes the binding a packet trigger:
@@ -124,7 +133,7 @@ pub fn clip_packet_trigger_payload(
     mask: &[u8],
 ) -> Vec<u8> {
     let mut v = Vec::with_capacity(CLIP_PKT_TRIG_HDR + match_bytes.len() + mask.len());
-    v.extend_from_slice(&clip_trigger_payload(class, id, dir, action, flags));
+    v.extend(clip_trigger_payload(class, id, dir, action, flags, None));
     v.push(slen);
     v.push(match_bytes.len() as u8);
     v.extend_from_slice(match_bytes);
@@ -196,13 +205,24 @@ pub fn patch_payload(section: u8, cfg: u8, index: u8, offset: u16, bytes: &[u8])
     v
 }
 
-/// `TRANSFORM` (§3.15): `[op u8][sclass u8][sid u16 LE][dclass u8][did u16 LE][state u8]`. `state` 1
-/// adds/overwrites the entry keyed by `(sclass, sid, dclass, did)`, 0 removes it; the whole table
-/// clears with `sclass = dclass = 0xFF`, both ids `0xFFFF`, `state = 0`.
-pub fn transform_payload(op: u8, sclass: u8, sid: u16, dclass: u8, did: u16, state: u8) -> [u8; 8] {
+/// `TRANSFORM` (§3.15): `[op u8][sclass u8][sid u16 LE][dclass u8][did u16 LE][state u8]`, then
+/// `[level i32 LE][amount i32 LE]` or neither. `state` 1 adds/overwrites, 0 removes; the whole table
+/// clears with both classes `0xFF`, both ids `0xFFFF`, `state = 0`.
+pub fn transform_payload(
+    op: u8,
+    (sclass, sid): (u8, u16),
+    (dclass, did): (u8, u16),
+    state: u8,
+    level_amount: Option<(i32, i32)>,
+) -> Vec<u8> {
     let sid = sid.to_le_bytes();
     let did = did.to_le_bytes();
-    [op, sclass, sid[0], sid[1], dclass, did[0], did[1], state]
+    let mut v = vec![op, sclass, sid[0], sid[1], dclass, did[0], did[1], state];
+    if let Some((level, amount)) = level_amount {
+        v.extend_from_slice(&level.to_le_bytes());
+        v.extend_from_slice(&amount.to_le_bytes());
+    }
+    v
 }
 
 /// `PATCH` APPLY (§3.14): the single `section = 0xFE` byte; re-present the clone with the stored set.

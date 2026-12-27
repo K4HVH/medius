@@ -4,7 +4,7 @@ use crate::protocol::opcode::{
     ACT_FORCEREL, ACT_PRESS, ACT_SOFTREL, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE1, BTN_SIDE2,
 };
 
-/// Mouse button by 0-based id (§3.3).
+/// Mouse button by 0-based id (§3.2).
 ///
 /// The five standard buttons have constants ([`Button::LEFT`] .. [`Button::SIDE2`]). Any id is
 /// representable, since a gaming mouse often declares more buttons than it wires; the box drives ids up
@@ -30,7 +30,7 @@ impl Button {
         Button(id)
     }
 
-    /// Wire `id` byte (§3.3).
+    /// Wire `id` byte (§3.2).
     pub const fn as_id(self) -> u8 {
         self.0
     }
@@ -41,7 +41,7 @@ impl Button {
     }
 }
 
-/// Injection override action (§3.3); discriminants are the wire `action` byte.
+/// Injection override action (§3.2); discriminants are the wire `action` byte.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {

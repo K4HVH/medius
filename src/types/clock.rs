@@ -4,7 +4,10 @@ use core::time::Duration;
 use std::time::Instant;
 
 use crate::protocol::opcode::CLK_RATE_NONE;
-use crate::types::{CatchEvent, InputEvent, MotionEvent, TrafficEvent, UsageSnapshot};
+use crate::types::{
+    CatchEvent, InputEvent, MotionEvent, PadAxisEvent, PadMotionEvent, PadOutputEvent,
+    PadTouchEvent, TrafficEvent, UsageSnapshot,
+};
 
 /// Chip whose clock stamped an event.
 ///
@@ -16,7 +19,8 @@ pub enum ClockDomain {
     /// completes. Carried by everything the real device produced.
     HostChip,
     /// PC-facing chip, stamped at the tap. Carried by everything the PC produced and the clone
-    /// emitted; the host chip never receives those bytes.
+    /// emitted, which the host chip never receives, by a starting state the box sends, and by the event
+    /// that empties a class on a bus reset or a configuration switch.
     DeviceChip,
 }
 
@@ -155,6 +159,42 @@ impl Timestamped for UsageSnapshot {
 }
 
 impl Timestamped for TrafficEvent {
+    fn ts_us(&self) -> u32 {
+        self.ts_us
+    }
+    fn clock(&self) -> ClockDomain {
+        self.clock
+    }
+}
+
+impl Timestamped for PadAxisEvent {
+    fn ts_us(&self) -> u32 {
+        self.ts_us
+    }
+    fn clock(&self) -> ClockDomain {
+        self.clock
+    }
+}
+
+impl Timestamped for PadMotionEvent {
+    fn ts_us(&self) -> u32 {
+        self.ts_us
+    }
+    fn clock(&self) -> ClockDomain {
+        self.clock
+    }
+}
+
+impl Timestamped for PadTouchEvent {
+    fn ts_us(&self) -> u32 {
+        self.ts_us
+    }
+    fn clock(&self) -> ClockDomain {
+        self.clock
+    }
+}
+
+impl Timestamped for PadOutputEvent {
     fn ts_us(&self) -> u32 {
         self.ts_us
     }

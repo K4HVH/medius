@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::protocol::opcode::{
-    CLIP_SET_LOOP, CLIP_SET_RETAIN, CLIP_TRIG_F_PRESENT, Q_CAPS, Q_VERSION,
+    CLIP_SET_LOOP, CLIP_SET_RETAIN, CLIP_TRIG_F_PRESENT, Q_CAPS, Q_DEVICE_INFO, Q_STATS, Q_VERSION,
 };
 use crate::protocol::{FrameType, encode};
 use crate::{
@@ -88,10 +88,10 @@ fn a_restart_re_sends_every_kind_of_held_state() {
     assert_eq!(device.query_transforms().unwrap().entries.len(), 1);
     assert_eq!(
         sent(&mock, FrameType::ClipSet),
-        vec![vec![CLIP_SET_LOOP, 1], vec![CLIP_SET_RETAIN, 1]]
+        vec![vec![CLIP_SET_LOOP, 1, 0], vec![CLIP_SET_RETAIN, 1, 0]]
     );
     let binds = sent(&mock, FrameType::ClipTrigger);
-    assert!(binds.contains(&crate::device::clip::bind_payload(&trigger).to_vec()));
+    assert!(binds.contains(&crate::device::clip::bind_payload(&trigger)));
     assert!(binds.iter().all(|b| b[5] & CLIP_TRIG_F_PRESENT != 0));
     let held = clip.query_config().unwrap().packet_triggers;
     assert_eq!(held.len(), 1);
@@ -232,7 +232,7 @@ fn a_device_chip_reboot_is_recovered_like_any_restart() {
     );
 }
 
-// A clone with no HID interface (a vendor-class pad) reads `n_hid` 0, like no clone. Its identity
+// A clone with no HID interface (a vendor-class controller) reads `n_hid` 0, like no clone. Its identity
 // says it is up, so held state is re-sent to it.
 #[test]
 fn a_clone_with_no_hid_interface_is_up() {
@@ -257,6 +257,28 @@ fn a_clone_with_no_hid_interface_is_up() {
             .scale_of(Axis::Y, Direction::Negative),
         0
     );
+}
+
+// Written apart, the queries put two USB packets ahead of the first press after nothing was held.
+#[test]
+fn the_first_hold_shares_one_write_with_the_queries_it_needs() {
+    let transport = Arc::new(crate::transport::mock::MockTransport::new());
+    let device = Device::from_transport_with_cadence(transport.clone(), Duration::from_secs(60));
+    let frames = |write: &[u8]| {
+        let mut out = Vec::new();
+        crate::protocol::FrameDecoder::new().feed(write, |f| out.push((f.ty, f.payload)));
+        out
+    };
+    device.press(Button::LEFT).unwrap();
+    device.press(Button::RIGHT).unwrap();
+    let writes = transport.writes();
+    assert_eq!(writes.len(), 2);
+    let first = frames(&writes[0]);
+    assert_eq!(first[0], (FrameType::Query, vec![Q_STATS]));
+    assert_eq!(first[1], (FrameType::Query, vec![Q_DEVICE_INFO]));
+    assert_eq!(first[2].0, FrameType::Inject);
+    assert_eq!(first.len(), 3);
+    assert_eq!(frames(&writes[1]).len(), 1);
 }
 
 // A box power-cycled while the link was down replies to the reconnect probe after its hello. Its
@@ -285,7 +307,7 @@ fn a_reconnect_that_finds_the_chip_rebooted_runs_the_recovery() {
     assert!(clip.lost());
     assert_eq!(
         sent(&rebooted, FrameType::ClipSet),
-        vec![vec![CLIP_SET_LOOP, 1]]
+        vec![vec![CLIP_SET_LOOP, 1, 0]]
     );
     assert!(
         device
@@ -404,10 +426,6 @@ fn holding_everything(mock: &MockBox) -> (Device, crate::ClipHandle, RewriteRule
     let clip = device.clip();
     device.press(Button::SIDE1).unwrap();
     device.scale(Axis::X, Direction::Both, 40).unwrap();
-    // That apply presented the clone again: let its recovery finish before loading anything.
-    await_that("the apply was never recovered", || {
-        sent(mock, FrameType::Lock).len() == 2
-    });
     let rule = RewriteRule::new(RewriteClass::Emit, 1, Direction::IN, RewriteAction::Drop);
     device.set_rewrite(&rule).unwrap();
     device
@@ -447,7 +465,7 @@ fn assert_everything_back(
     assert_eq!(device.query_rewrite_entry(0).unwrap(), *rule);
     assert_eq!(device.query_transforms().unwrap().entries.len(), 1);
     let binds = sent_after(mock, sent, FrameType::ClipTrigger);
-    assert!(binds.contains(&crate::device::clip::bind_payload(trigger).to_vec()));
+    assert!(binds.contains(&crate::device::clip::bind_payload(trigger)));
     assert_eq!(device.counters().restarts, 0, "a re-clone is no restart");
 }
 
@@ -553,8 +571,6 @@ fn the_crate_watches_closely_after_a_command_that_presents_the_clone() {
     use crate::{Patch, PatchSection};
     let mock = MockBox::new().with_imperfect(true);
     let device = Device::from_transport_with_cadence(mock.transport(), Duration::from_secs(60));
-    let stats = device.query_stats().unwrap();
-    device.link.restart_watch().note_session(stats.session);
     device
         .set_patch(&Patch::new(PatchSection::Device, 12, [0x00, 0x01]))
         .unwrap();
@@ -603,6 +619,86 @@ fn a_release_that_leaves_the_clone_up_is_recovered() {
     assert_eq!(
         sent_after(&mock, from, FrameType::Inject),
         vec![vec![0, 3, 0, 1]]
+    );
+    assert_eq!(device.counters().restarts, 0);
+}
+
+// Leaves the box having counted a release of state the program had already let go.
+fn released_while_idle() -> (MockBox, Device) {
+    let mock = MockBox::new();
+    let device = Device::open_mock(mock.clone()).unwrap();
+    device.press(Button::LEFT).unwrap();
+    device.release(Button::LEFT).unwrap();
+    mock.link_lost();
+    (mock, device)
+}
+
+#[test]
+fn a_release_while_nothing_was_held_is_not_the_next_states() {
+    let (mock, device) = released_while_idle();
+    let from = mock.recorded();
+    let buttons = device
+        .catch_events([CatchFilter::watch_class(crate::Class::Button)])
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(buttons.try_iter().count(), 1, "one starting state");
+    let catch = sent_after(&mock, from, FrameType::Catch);
+    assert!(
+        catch.len() >= 2 && catch.iter().all(|p| p[4] == 1),
+        "an entry went off: {catch:?}"
+    );
+}
+
+#[test]
+fn a_release_straight_after_a_lock_is_the_locks() {
+    let (mock, device) = released_while_idle();
+    device.scale(Axis::X, Direction::Both, 40).unwrap();
+    let from = mock.recorded();
+    mock.link_lost();
+    await_that("the scale never went back", || scale_x(&device) == 40);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sent_after(&mock, from, FrameType::Lock).len(), 1);
+}
+
+// The box drops a lock that comes with no clone up, and counts no release for it.
+#[test]
+fn a_lock_set_with_no_clone_goes_on_the_next_one() {
+    for (touched, away_ms) in [(false, 0), (true, 600)] {
+        let mock = MockBox::new();
+        let device = Device::open_mock(mock.clone()).unwrap();
+        if touched {
+            device.press(Button::LEFT).unwrap();
+            device.release(Button::LEFT).unwrap();
+        }
+        mock.detach();
+        device.scale(Axis::X, Direction::Both, 40).unwrap();
+        assert_eq!(scale_x(&device), 100, "touched={touched}");
+        std::thread::sleep(Duration::from_millis(away_ms));
+        mock.attach();
+        await_that("the scale never went on", || scale_x(&device) == 40);
+    }
+}
+
+// The box counts a release when a controller connects after it discarded a move or press for want of one.
+#[test]
+fn a_release_gets_pad_moves_and_presses_back() {
+    use crate::{PadButton, PadStick};
+    let mock = MockBox::new();
+    let device = Device::open_mock(mock.clone()).unwrap();
+    device.move_stick(PadStick::Right, 4200, 0).unwrap();
+    device.press(PadButton::South).unwrap();
+    let from = mock.recorded();
+    mock.link_lost();
+    await_that("the press never went back", || {
+        !sent_after(&mock, from, FrameType::Inject).is_empty()
+    });
+    assert_eq!(
+        sent_after(&mock, from, FrameType::Move),
+        vec![vec![4, 0x68, 0x10, 0, 0, 0, 0, 0, 0, 1]]
+    );
+    assert_eq!(
+        sent_after(&mock, from, FrameType::Inject),
+        vec![vec![12, 0, 0, 1]]
     );
     assert_eq!(device.counters().restarts, 0);
 }
@@ -699,7 +795,7 @@ fn a_command_waits_for_a_re_send_in_progress() {
     for what in ["inject", "lock", "reset"] {
         let mock = MockBox::new();
         let device = Device::open_mock(mock.clone()).unwrap();
-        let guard = device.link.reassert_guard();
+        let guard = device.link.state_guard();
         let from = mock.recorded();
         let d = device.clone();
         let user = std::thread::spawn(move || match what {
@@ -736,8 +832,6 @@ fn the_second_part_of_a_release_is_caught_by_the_close_watch() {
     let mock = MockBox::new().with_imperfect(true);
     mock.set_represent_delay(Duration::from_millis(300));
     let device = Device::from_transport_with_cadence(mock.transport(), Duration::from_secs(60));
-    let stats = device.query_stats().unwrap();
-    device.link.restart_watch().note_session(stats.session);
     device
         .set_patch(&Patch::new(PatchSection::Device, 12, [0x00, 0x01]))
         .unwrap();
@@ -745,11 +839,6 @@ fn the_second_part_of_a_release_is_caught_by_the_close_watch() {
     let rule = RewriteRule::new(RewriteClass::Emit, 1, Direction::IN, RewriteAction::Drop);
     device.set_rewrite(&rule).unwrap();
     device.scale(Axis::X, Direction::Both, 40).unwrap();
-    await_that("the apply was never recovered", || {
-        sent(&mock, FrameType::Lock).len() == 2
-    });
-    // Past that recovery's check that its re-send took.
-    std::thread::sleep(Duration::from_millis(200));
     let presented = device.query_stats().unwrap().config_count;
     device.allow_imperfect_clones(false).unwrap();
     await_that("the clone was never presented again", || {

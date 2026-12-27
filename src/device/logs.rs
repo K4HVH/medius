@@ -53,8 +53,8 @@ impl LogStream {
         self.close.closed.load(Ordering::Acquire)
     }
 
-    /// Block until the next `LOG` line; `Disconnected` once the box disconnects or the stream is
-    /// closed.
+    /// Block until the next `LOG` line; `Disconnected` once the stream is closed. A dropped link
+    /// leaves it open.
     pub fn recv(&self) -> Result<LogLine> {
         if self.closed() {
             return Err(Error::Disconnected);
@@ -86,7 +86,7 @@ impl LogStream {
             .flatten()
     }
 
-    /// Whether the box still delivers to this stream. Separates the two meanings of `None` from
+    /// Whether this stream is still open, a dropped link included. Separates the two meanings of `None` from
     /// [`Self::recv_timeout`] and [`Self::try_recv`]: "nothing yet" and "nothing ever again".
     pub fn is_connected(&self) -> bool {
         !self.closed() && !self.rx.is_disconnected()

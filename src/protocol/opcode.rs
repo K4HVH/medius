@@ -1,4 +1,4 @@
-//! Frame opcodes and wire constants, pinned to `ctrl_proto.h` / `control-protocol.md`.
+//! Frame opcodes and wire constants of the control protocol.
 
 use core::fmt;
 
@@ -9,7 +9,7 @@ pub const SOF: u8 = 0xA5;
 pub const MAX_PAYLOAD: usize = 512;
 
 /// Control-protocol version this build speaks, reported in `RESP(VERSION)`.
-pub const PROTO_VER: u8 = 11;
+pub const PROTO_VER: u8 = 12;
 
 /// Oldest control protocol whose update path this build speaks.
 pub const MIN_PROTO_VER: u8 = 5;
@@ -18,10 +18,31 @@ pub const MIN_PROTO_VER: u8 = 5;
 pub const INJ_BTN: u8 = 0;
 pub const INJ_KEY: u8 = 1;
 pub const INJ_MEDIA: u8 = 2;
-/// `MOVE` motion byte: the relative-axis field kind.
+/// Controller and keyboard light classes, one vocabulary across `INJECT`, `OUTPUT`, `LOCK`,
+/// `CATCH`, `TRANSFORM` and clips.
+pub const CLS_PAD_BTN: u8 = 12;
+pub const CLS_PAD_AXIS: u8 = 13;
+pub const CLS_PAD_MOTION: u8 = 14;
+pub const CLS_PAD_TOUCH: u8 = 15;
+pub const CLS_PAD_OUT: u8 = 16;
+pub const CLS_KEY_LIGHT: u8 = 17;
+/// Highest `KEY_LIGHT` id, an LED usage; the lowest is 1.
+pub const KEY_LIGHT_MAX: u16 = 63;
+/// `OUTPUT` action byte (§3.17).
+pub const OUT_RELEASE: u8 = 0;
+pub const OUT_SET: u8 = 1;
+/// `MOVE` motion byte: which motion the fields are for (§3.1).
 pub const INJ_MOTION_CURSOR: u8 = 0;
 pub const INJ_MOTION_WHEEL: u8 = 1;
 pub const INJ_MOTION_PAN: u8 = 2;
+pub const INJ_MOTION_LEFT_STICK: u8 = 3;
+pub const INJ_MOTION_RIGHT_STICK: u8 = 4;
+pub const INJ_MOTION_LEFT_TRIGGER: u8 = 5;
+pub const INJ_MOTION_RIGHT_TRIGGER: u8 = 6;
+pub const INJ_MOTION_GYRO: u8 = 7;
+pub const INJ_MOTION_ACCEL: u8 = 8;
+pub const INJ_MOTION_FIRST_FINGER: u8 = 9;
+pub const INJ_MOTION_SECOND_FINGER: u8 = 10;
 /// `MOVE` flags byte: the per-command movement-riding override (§3.1).
 pub const MV_F_NOW: u8 = 0x01;
 pub const MV_F_FLUSH: u8 = 0x02;
@@ -35,7 +56,7 @@ pub const Q_VERSION: u8 = 0;
 pub const Q_HEALTH: u8 = 1;
 /// Cloned device identity: vid/pid/bcd + serial/bos flags + primary kind + product (§4.3).
 pub const Q_DEVICE_INFO: u8 = 2;
-/// Cloned device capabilities (mouse, keyboard, per-class change_driven) (§4.4).
+/// Cloned device capabilities (mouse, keyboard, per-class change_driven, controller).
 pub const Q_CAPS: u8 = 3;
 /// Live native report rate + clone poll period + confidence (§4.5).
 pub const Q_RATE: u8 = 4;
@@ -107,20 +128,23 @@ pub const CLIP_OP_RESTART: u8 = 4;
 pub const CLIP_OP_TOGGLE: u8 = 5;
 pub const CLIP_OP_CLEAR: u8 = 6;
 pub const CLIP_OP_FINALIZE: u8 = 7;
-/// `CLIP_SET` scalar setting ids (OPTION-shaped `[id][value]`).
+/// `CLIP_SET` scalar setting ids (`[id][value u16]`).
 pub const CLIP_SET_AUTOLOCK: u8 = 0;
 pub const CLIP_SET_LOOP: u8 = 1;
 pub const CLIP_SET_RETAIN: u8 = 2;
 pub const CLIP_SET_RIDE: u8 = 3;
-/// `CLIP_TRIGGER` set: max bindings and the flags byte bits.
-pub const CLIP_TRIG_MAX: usize = 8;
+/// Most triggers on controls and bus events the box holds.
+pub const CLIP_TRIG_MAX: usize = 32;
+/// `RESP(CLIP_TRIGGERS)` bytes per entry: `[class][id u16][edge][action][flags][level i32]`.
+pub const CLIP_TRIG_ENTRY: usize = 10;
+/// `CLIP_TRIGGER` flags byte bits.
 pub const CLIP_TRIG_F_PRESENT: u8 = 0x01;
 pub const CLIP_TRIG_F_CONSUME: u8 = 0x02;
-/// Packet trigger: the verb runs on the first packet of a matching run.
+/// Motion or packet trigger: the verb runs on the first match of a run.
 pub const CLIP_TRIG_F_RUN: u8 = 0x04;
-/// Packet triggers the box holds beside its input bindings (`CLIP_PKT_TRIG_MAX`).
+/// Packet triggers the box holds beside the others.
 pub const CLIP_PKT_TRIG_MAX: usize = 8;
-/// Match bytes the box holds across every packet trigger (`CLIP_PKT_MATCH_POOL`); the pool keeps
+/// Match bytes the box holds across every packet trigger; the pool keeps
 /// `RESP(CLIP)` within one frame.
 pub const CLIP_PKT_MATCH_POOL: usize = 112;
 /// `CLIP_TRIGGER` bytes ahead of a packet trigger's match: `[class][id u16][dir][action][flags][slen][mlen]`.
@@ -132,13 +156,18 @@ pub const CLIP_CFG_F_LOOP: u8 = 0x01;
 pub const CLIP_CFG_F_RETAIN: u8 = 0x02;
 pub const CLIP_CFG_F_FINALIZED: u8 = 0x04;
 pub const CLIP_CFG_F_RIDE: u8 = 0x08;
-/// Autolock scope bits (`CLIP_SET(AUTOLOCK)` value): native input classes the clip auto-locks
-/// (0 = none).
-pub const CLIP_LOCK_AIM: u8 = 0x01;
-pub const CLIP_LOCK_WHEEL: u8 = 0x02;
-pub const CLIP_LOCK_BUTTONS: u8 = 0x04;
-pub const CLIP_LOCK_KEYS: u8 = 0x08;
-pub const CLIP_LOCK_MEDIA: u8 = 0x10;
+/// Autolock scope bits (`CLIP_SET(AUTOLOCK)` value): groups the clip auto-locks (0 = none).
+pub const CLIP_LOCK_AIM: u16 = 0x0001;
+pub const CLIP_LOCK_WHEEL: u16 = 0x0002;
+pub const CLIP_LOCK_BUTTONS: u16 = 0x0004;
+pub const CLIP_LOCK_KEYS: u16 = 0x0008;
+pub const CLIP_LOCK_MEDIA: u16 = 0x0010;
+pub const CLIP_LOCK_PAD_BUTTONS: u16 = 0x0020;
+pub const CLIP_LOCK_PAD_AXES: u16 = 0x0040;
+pub const CLIP_LOCK_PAD_MOTION: u16 = 0x0080;
+pub const CLIP_LOCK_PAD_TOUCH: u16 = 0x0100;
+pub const CLIP_LOCK_PAD_OUTPUTS: u16 = 0x0200;
+pub const CLIP_LOCK_KEY_LIGHTS: u16 = 0x0400;
 /// Trigger binding class/id wildcards: any class, any usage within a class.
 pub const CLIP_COND_ANY_CLASS: u8 = 0xFF;
 pub const CLIP_COND_ANY_ID: u16 = 0xFFFF;
@@ -150,6 +179,8 @@ pub const CLIP_F_EDGES: u8 = 0x04;
 pub const CLIP_F_PAN: u8 = 0x08;
 pub const CLIP_F_RAW: u8 = 0x10;
 pub const CLIP_F_XFER: u8 = 0x20;
+pub const CLIP_F_MOVES: u8 = 0x40;
+pub const CLIP_F_OUTPUTS: u8 = 0x80;
 /// `RESP(CLIP)`: the scalar prefix length, whose last byte is the held-usage count (§4.15).
 pub const RESP_CLIP_HDR: usize = 31;
 
@@ -161,7 +192,7 @@ pub const BTN_SIDE2: u8 = 4;
 /// Count of *named* buttons; ids past it are numeric and drive up to the clone's declared count.
 pub const BTN_COUNT: u8 = 5;
 /// Ceiling on injectable/lockable/catchable buttons: the widest devices owned declare 16 in one run;
-/// a wider device is capped here. Mirrors the firmware's `MAX_BUTTONS`.
+/// a wider device is capped here.
 pub const MAX_BUTTONS: u8 = 16;
 
 /// Clear the injected press; the native state applies.
@@ -188,10 +219,11 @@ pub const H_CATCH_ON: u8 = 0x40;
 /// A keyboard is attached on the host chip, cloned and injectable (§4.2, v2.0.0).
 pub const H_KBD_ATT: u8 = 0x80;
 
-// `HEALTH` is a `u16` LE from `CTRL_PROTO_VER 7` (§4.2); these three are in the high byte.
+// `HEALTH` is a `u16` LE from `CTRL_PROTO_VER 7` (§4.2); these are in the high byte.
 pub const H_REWRITE_ON: u16 = 0x0100;
 pub const H_PATCH_ON: u16 = 0x0200;
 pub const H_TRANSFORM_ON: u16 = 0x0400;
+pub const H_PAD_ATT: u16 = 0x0800;
 
 /// `CATCH` class: a mouse button (§3.9). Classes 0..3 are `LOCK`'s classes unchanged.
 pub const CATCH_CLS_BTN: u8 = 0;
@@ -221,7 +253,7 @@ pub const CATCH_CLS_ANY: u8 = 0xFF;
 /// `CATCH` id wildcard: every id within the class (§3.9), the same sentinel `LOCK` uses.
 pub const CATCH_ID_ANY: u16 = 0xFFFF;
 
-/// Entries the box's subscription table holds (`CATCH_TAB_MAX`). The box refuses more and signals
+/// Entries the box's subscription table holds. The box refuses more and signals
 /// it only in `RESP(CATCH).table_full`.
 pub const CATCH_MAX_ENTRIES: usize = 32;
 
@@ -299,34 +331,42 @@ pub const PATCH_APPLY: u8 = 0xFE;
 /// `PATCH` engine verb: erase the real device's stored set; a patched clone re-presents unpatched.
 pub const PATCH_CLEAR: u8 = 0xFF;
 
-/// Entries the box's rewrite table holds (`REWRITE_TAB_MAX`); past it a rule is refused, flagged in
+/// Entries the box's rewrite table holds; past it a rule is refused, flagged in
 /// `RESP(REWRITE).table_full`.
 pub const REWRITE_MAX_ENTRIES: usize = 32;
-/// Payload bytes the rewrite table holds across all rules (`REWRITE_POOL`), match and mask bytes
+/// Payload bytes the rewrite table holds across all rules, match and mask bytes
 /// excluded; a rule that does not fit is refused, flagged in `RESP(REWRITE).table_full`.
 pub const REWRITE_PAYLOAD_POOL: usize = 2048;
-/// Entries the box's descriptor-patch store holds (`PATCH_MAX`); past it a patch is refused, flagged
+/// Entries the box's descriptor-patch store holds; past it a patch is refused, flagged
 /// in `RESP(PATCHES).table_full`.
 pub const PATCH_MAX_ENTRIES: usize = 16;
-/// Max `match`/`mask` bytes the box compares against a packet head (`PKT_MATCH_MAX`), for rewrite
+/// Max `match`/`mask` bytes the box compares against a packet head, for rewrite
 /// rules and clip packet triggers alike.
 pub const PKT_MATCH_MAX: usize = 16;
-/// Max `match`/`mask` bytes one rewrite rule compares (`REWRITE_MATCH_MAX`).
+/// Max `match`/`mask` bytes one rewrite rule compares.
 pub const REWRITE_MATCH_MAX: usize = PKT_MATCH_MAX;
 
-// `TRANSFORM` op byte (§3.15, `CTRL_XF_*`): a field operation on the semantic path.
-// `sclass`/`dclass` reuse the input classes ([`CATCH_CLS_AXIS`]/`_BTN`/`_KEY`/`_MEDIA`).
+// `TRANSFORM` op byte.
+// `sclass`/`dclass` are `LOCK`'s classes.
 pub const TF_REMAP: u8 = 0;
-/// Exchange two axes (read both, write both).
+/// Two remaps, one each way.
 pub const TF_SWAP: u8 = 1;
-/// Ops the box admits (`CTRL_XF_OP_COUNT`): a byte at or above it is refused.
-pub const TF_OP_COUNT: u8 = 2;
+/// `TF_REMAP` that leaves the source.
+pub const TF_COPY: u8 = 2;
+/// Ops the box admits: a byte at or above it is refused.
+pub const TF_OP_COUNT: u8 = 3;
+/// A transform's `amount` as a factor of 1.
+pub const TF_UNIT: i32 = 65536;
+/// `RESP(TRANSFORMS)` bytes per entry.
+pub const TF_ENTRY: usize = 15;
 
 pub const Q_TRANSFORMS: u8 = 16;
-/// Entries the box's transform table holds (`CTRL_TRANSFORM_MAXN`); past it an entry is refused,
+/// Clip triggers on controls and bus events (§4.20).
+pub const Q_CLIP_TRIGGERS: u8 = 17;
+/// Entries the box's transform table holds; past it an entry is refused,
 /// flagged in `RESP(TRANSFORMS).table_full`.
 pub const TRANSFORM_MAX_ENTRIES: usize = 32;
-/// `RESP(TRANSFORMS).flags` bit 0 (`CTRL_TRANSFORM_F_FULL`): the table is full.
+/// `RESP(TRANSFORMS).flags` bit 0: an entry was refused because the table was full.
 pub const TF_F_FULL: u8 = 0x01;
 
 /// `LOCK` class byte (§3.8): momentary usages share `INJECT`'s space, plus a relative-axis class.
@@ -388,10 +428,22 @@ pub const CAP_REPORT_ID: u8 = 0x08;
 /// `CAPS` axis flag: AC Pan (horizontal scroll) present (§4.4).
 pub const CAP_PAN: u8 = 0x10;
 
+/// `CAPS` payload length (§4.4).
+pub const RESP_CAPS_LEN: usize = 29;
+/// `STATS` payload length (§4.6).
+pub const RESP_STATS_LEN: usize = 41;
+
+/// `PAD_EVENT` bytes ahead of the data: `[ts u32][clk u8][class u8][id u8]` (§4.19).
+pub const PAD_EVENT_HDR: usize = 7;
+/// `PAD_EVENT` motor `ms` value: the level lasts until the PC changes it.
+pub const PAD_MOTOR_MS_HELD: u16 = 65535;
+/// Bytes of a trigger effect as the PC wrote it.
+pub const PAD_EFFECT_BYTES: usize = 11;
+
 /// `RATE` flag: estimator window full (same source as [`H_RATE_CONFIDENT`], §4.5).
 pub const RATE_CONFIDENT: u8 = 0x01;
-/// `RATE` flag: the active input is change-driven (keyboard/media); no continuous cadence, so only
-/// the poll period applies.
+/// `RATE` flag: the active input is change-driven (a keyboard, media keys or a controller that reports on
+/// change); no continuous cadence, so only the poll period applies.
 pub const RATE_CHANGE_DRIVEN: u8 = 0x02;
 
 pub const LOG_ERROR: u8 = 0;
@@ -404,9 +456,10 @@ pub const LOG_VERBOSE: u8 = 4;
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameType {
-    /// `MOVE`: relative-axis motion, motion-tagged (cursor dx/dy, wheel dz or pan dpan) (PC->box).
+    /// `MOVE`: a mouse axis by a delta, or a controller's axis or finger to a value, motion-tagged (PC->box).
     Move = 0x01,
-    /// `INJECT`: set a momentary-usage override (button/key/media), class-tagged (PC->box).
+    /// `INJECT`: set a momentary-usage override (button, key, media, controller button or finger),
+    /// class-tagged (PC->box).
     Inject = 0x03,
     /// `RESET`: clear all injection (PC->box).
     Reset = 0x04,
@@ -426,7 +479,7 @@ pub enum FrameType {
     Catch = 0x0B,
     /// `MOTION_EVENT`: one unsolicited relative-axis catch event; `SEQ` rolling (box->PC).
     MotionEvent = 0x0C,
-    /// `USAGE_EVENT`: one unsolicited held-usage snapshot (button/key/media), class-tagged (box->PC).
+    /// `USAGE_EVENT`: one unsolicited held-usage snapshot, class-tagged (box->PC).
     UsageEvent = 0x0F,
     /// `TRAFFIC_EVENT`: one unsolicited byte-oriented catch event (box->PC).
     TrafficEvent = 0x16,
@@ -436,7 +489,7 @@ pub enum FrameType {
     ClipAppend = 0x12,
     /// `CLIP_CTRL`: a clip engine verb (PC->box).
     ClipCtrl = 0x13,
-    /// `CLIP_SET`: a clip scalar setting `[id][value]` (autolock/loop/retain/ride) (PC->box).
+    /// `CLIP_SET`: a clip scalar setting `[id][value u16]` (autolock/loop/retain/ride) (PC->box).
     ClipSet = 0x14,
     /// `CLIP_TRIGGER`: add/remove a clip trigger (PC->box).
     ClipTrigger = 0x15,
@@ -454,8 +507,12 @@ pub enum FrameType {
     Rewrite = 0x1C,
     /// `PATCH`: store/apply/clear a descriptor patch, fire-and-forget (PC->box).
     Patch = 0x1D,
-    /// `TRANSFORM`: add/overwrite/remove one field transform, fire-and-forget (PC->box).
+    /// `TRANSFORM`: add/overwrite/remove one transform, fire-and-forget (PC->box).
     Transform = 0x1E,
+    /// `OUTPUT`: set or release a motor, trigger effect or light, fire-and-forget (PC->box).
+    Output = 0x1F,
+    /// `PAD_EVENT`: one unsolicited controller value event (box->PC).
+    PadEvent = 0x20,
 }
 
 /// A byte naming no known [`FrameType`].
@@ -501,6 +558,8 @@ impl TryFrom<u8> for FrameType {
             0x1C => FrameType::Rewrite,
             0x1D => FrameType::Patch,
             0x1E => FrameType::Transform,
+            0x1F => FrameType::Output,
+            0x20 => FrameType::PadEvent,
             other => return Err(UnknownFrameType(other)),
         })
     }

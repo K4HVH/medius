@@ -1,12 +1,15 @@
 //! Device-free parameter constructors and inspectors mirroring `medius` value-type methods.
 
+use crate::convert::{
+    control_source, lock_target_to_medius, pad_target, transform_from_c, usage_source, usage_target,
+};
 use crate::ctypes::*;
 use crate::error::guard;
 
 const SETUP_LEN: u16 = 8;
 
-/// A [`MediusUsage`] for a mouse button. `button` takes a `MEDIUS_BUTTON_*` constant; an unnamed
-/// byte is carried through and refused by the call that takes the usage.
+/// A [`MediusUsage`] for a mouse button. `button` takes a `MEDIUS_BUTTON_*` constant, or 5 to 15 for
+/// a button past the five named.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_usage_button(button: u8) -> MediusUsage {
     MediusUsage {
@@ -33,15 +36,58 @@ pub extern "C" fn medius_usage_media(media: MediusMediaKey) -> MediusUsage {
     }
 }
 
+/// A [`MediusUsage`] for a controller button. `button` takes a `MEDIUS_PAD_BUTTON_*` constant; an
+/// unnamed byte is carried through and refused by the call that takes the usage.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_usage_pad_button(button: u8) -> MediusUsage {
+    MediusUsage {
+        kind: MediusClass::PadButton as u8,
+        id: button as u16,
+    }
+}
+
+/// A [`MediusUsage`] for a finger on a controller's touchpad. `finger` takes a `MEDIUS_PAD_TOUCH_*`
+/// constant; an unnamed byte is carried through and refused by the call that takes the usage.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_usage_pad_touch(finger: u8) -> MediusUsage {
+    MediusUsage {
+        kind: MediusClass::PadTouch as u8,
+        id: finger as u16,
+    }
+}
+
+/// A [`MediusUsage`] for a keyboard's light, for catch, transforms and clip triggers. `light` takes a
+/// `MEDIUS_KEY_LIGHT_*` constant or any LED usage, 1 to 63; another byte is carried through and refused by
+/// the call that takes the usage.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_usage_key_light(light: u8) -> MediusUsage {
+    MediusUsage {
+        kind: MediusClass::KeyLight as u8,
+        id: light as u16,
+    }
+}
+
+fn motion(kind: MediusMotionKind) -> MediusMotion {
+    MediusMotion {
+        kind: kind as u8,
+        dx: 0,
+        dy: 0,
+        wheel: 0,
+        pan: 0,
+        id: 0,
+        x: 0,
+        y: 0,
+        z: 0,
+    }
+}
+
 /// A cursor-motion [`MediusMotion`].
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_motion_cursor(dx: i16, dy: i16) -> MediusMotion {
     MediusMotion {
-        kind: MediusMotionKind::Cursor as u8,
         dx,
         dy,
-        wheel: 0,
-        pan: 0,
+        ..motion(MediusMotionKind::Cursor)
     }
 }
 
@@ -49,11 +95,8 @@ pub extern "C" fn medius_motion_cursor(dx: i16, dy: i16) -> MediusMotion {
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_motion_wheel(delta: i16) -> MediusMotion {
     MediusMotion {
-        kind: MediusMotionKind::Wheel as u8,
-        dx: 0,
-        dy: 0,
         wheel: delta,
-        pan: 0,
+        ..motion(MediusMotionKind::Wheel)
     }
 }
 
@@ -61,46 +104,421 @@ pub extern "C" fn medius_motion_wheel(delta: i16) -> MediusMotion {
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_motion_pan(delta: i16) -> MediusMotion {
     MediusMotion {
-        kind: MediusMotionKind::Pan as u8,
-        dx: 0,
-        dy: 0,
-        wheel: 0,
         pan: delta,
+        ..motion(MediusMotionKind::Pan)
+    }
+}
+
+/// A [`MediusMotion`] for both axes of a stick (see `medius_device_move_stick`). `stick` takes a
+/// `MEDIUS_PAD_STICK_*` constant; an unnamed byte is carried through and refused by the call that takes the
+/// motion.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_motion_stick(stick: u8, x: i32, y: i32) -> MediusMotion {
+    MediusMotion {
+        id: stick,
+        x,
+        y,
+        ..motion(MediusMotionKind::Stick)
+    }
+}
+
+/// A [`MediusMotion`] for a trigger's pull (see `medius_device_move_trigger`), held in `x`. `trigger` takes a
+/// `MEDIUS_PAD_TRIGGER_*` constant; an unnamed byte is carried through and refused by the call that takes the
+/// motion.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_motion_trigger(trigger: u8, value: i32) -> MediusMotion {
+    MediusMotion {
+        id: trigger,
+        x: value,
+        ..motion(MediusMotionKind::Trigger)
+    }
+}
+
+/// A [`MediusMotion`] for the gyro (see `medius_device_move_gyro`).
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_motion_gyro(x: i32, y: i32, z: i32) -> MediusMotion {
+    MediusMotion {
+        x,
+        y,
+        z,
+        ..motion(MediusMotionKind::Gyro)
+    }
+}
+
+/// A [`MediusMotion`] for the accelerometer (see `medius_device_move_accel`).
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_motion_accel(x: i32, y: i32, z: i32) -> MediusMotion {
+    MediusMotion {
+        x,
+        y,
+        z,
+        ..motion(MediusMotionKind::Accel)
+    }
+}
+
+/// A [`MediusMotion`] for an injected finger's position (see `medius_device_move_finger`). `finger` takes a
+/// `MEDIUS_PAD_TOUCH_*` constant; an unnamed byte is carried through and refused by the call that takes the
+/// motion.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_motion_finger(finger: u8, x: u16, y: u16) -> MediusMotion {
+    MediusMotion {
+        id: finger,
+        x: x.into(),
+        y: y.into(),
+        ..motion(MediusMotionKind::Finger)
     }
 }
 
 /// A [`MediusLockTarget`] for an axis: `kind` takes `MEDIUS_LOCK_TARGET_KIND_X`, `_Y`, `_WHEEL` or
-/// `_PAN`; any other byte is carried through and refused by the call that takes the target.
+/// `_PAN`; the call that takes the target refuses any other.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_lock_target_axis(kind: u8) -> MediusLockTarget {
     MediusLockTarget {
-        kind,
+        // The kinds past the axes name other targets, so an unnamed byte goes to a kind with no name.
+        kind: match kind {
+            0..=3 => kind,
+            _ => u8::MAX,
+        },
         usage: crate::convert::blank_usage(),
+        id: 0,
     }
 }
 
-/// A [`MediusLockTarget`] for a momentary usage (button, key, or media).
+/// A [`MediusLockTarget`] for a momentary usage.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_lock_target_usage(usage: MediusUsage) -> MediusLockTarget {
-    MediusLockTarget {
-        kind: MediusLockTargetKind::Usage as u8,
-        usage,
+    usage_target(usage)
+}
+
+/// A [`MediusLockTarget`] for a controller's stick axis or trigger. `axis` takes a `MEDIUS_PAD_AXIS_*`
+/// constant; an unnamed byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_lock_target_pad_axis(axis: u8) -> MediusLockTarget {
+    pad_target(MediusLockTargetKind::PadAxis, axis.into())
+}
+
+/// A [`MediusLockTarget`] for a controller's gyro or accelerometer axis. `axis` takes a
+/// `MEDIUS_PAD_MOTION_*` constant; an unnamed byte is carried through and refused by the call that
+/// takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_lock_target_pad_motion(axis: u8) -> MediusLockTarget {
+    pad_target(MediusLockTargetKind::PadMotion, axis.into())
+}
+
+/// A [`MediusLockTarget`] for a controller's motor. `motor` takes a `MEDIUS_PAD_MOTOR_*` constant; an
+/// unnamed byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_lock_target_pad_motor(motor: u8) -> MediusLockTarget {
+    pad_target(MediusLockTargetKind::PadMotor, motor.into())
+}
+
+/// A [`MediusLockTarget`] for a controller's haptic. `haptic` takes a `MEDIUS_PAD_HAPTIC_*`
+/// constant; an unnamed byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_lock_target_pad_haptic(haptic: u8) -> MediusLockTarget {
+    pad_target(MediusLockTargetKind::PadHaptic, haptic.into())
+}
+
+/// A [`MediusLockTarget`] for one axis of a finger's position. `axis` takes a `MEDIUS_PAD_TOUCH_AXIS_*`
+/// constant; an unnamed byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_lock_target_pad_touch_axis(axis: u8) -> MediusLockTarget {
+    pad_target(MediusLockTargetKind::PadTouchAxis, axis.into())
+}
+
+/// A [`MediusLockTarget`] for a controller's light. `light` takes a `MEDIUS_PAD_LIGHT_*` constant; an unnamed
+/// byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_lock_target_pad_light(light: u8) -> MediusLockTarget {
+    pad_target(MediusLockTargetKind::PadLight, light.into())
+}
+
+/// A [`MediusLockTarget`] for the effect on a trigger. `trigger` takes a `MEDIUS_PAD_TRIGGER_*` constant; an
+/// unnamed byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_lock_target_pad_effect(trigger: u8) -> MediusLockTarget {
+    pad_target(MediusLockTargetKind::PadEffect, trigger.into())
+}
+
+fn output_target(kind: MediusOutputTargetKind, id: u8) -> MediusOutputTarget {
+    MediusOutputTarget {
+        kind: kind as u8,
+        id: id.into(),
     }
 }
 
-// A blanket covers any usage of its class, a specific entry its exact target. An axis target
-// matches on kind alone; its usage field is an unused sentinel.
-fn lock_entry_covers(e: &MediusLockEntry, target: MediusLockTarget) -> bool {
-    let usage_kind = MediusLockTargetKind::Usage as u8;
-    let is_usage = target.kind == usage_kind;
-    if e.is_blanket {
-        is_usage && e.target.kind == usage_kind && e.target.usage.kind == target.usage.kind
-    } else {
-        e.target.kind == target.kind && (!is_usage || e.target.usage == target.usage)
+/// A [`MediusOutputTarget`] for a motor. `motor` takes a `MEDIUS_PAD_MOTOR_*` constant; an unnamed byte is
+/// carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_target_pad_motor(motor: u8) -> MediusOutputTarget {
+    output_target(MediusOutputTargetKind::PadMotor, motor)
+}
+
+/// A [`MediusOutputTarget`] for the effect on a trigger. `trigger` takes a `MEDIUS_PAD_TRIGGER_*` constant;
+/// an unnamed byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_target_pad_trigger(trigger: u8) -> MediusOutputTarget {
+    output_target(MediusOutputTargetKind::PadTrigger, trigger)
+}
+
+/// A [`MediusOutputTarget`] for a controller's light. `light` takes a `MEDIUS_PAD_LIGHT_*` constant; an
+/// unnamed byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_target_pad_light(light: u8) -> MediusOutputTarget {
+    output_target(MediusOutputTargetKind::PadLight, light)
+}
+
+/// A [`MediusOutputTarget`] for a keyboard's light. `light` takes a `MEDIUS_KEY_LIGHT_*` constant or any LED
+/// usage, 1 to 63; another byte is carried through and refused by the call that takes the target.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_target_key_light(light: u8) -> MediusOutputTarget {
+    output_target(MediusOutputTargetKind::KeyLight, light)
+}
+
+fn output_value(kind: MediusOutputValueKind) -> MediusOutputValue {
+    MediusOutputValue {
+        kind: kind as u8,
+        level: 0,
+        on: 0,
+        r: 0,
+        g: 0,
+        b: 0,
+        effect: medius_trigger_effect_off(),
     }
 }
 
-/// The scale on `target`/`dir`, or `MEDIUS_LOCK_SCALE_PASS` when nothing covers it.
+/// A level: a motor's (0 to 65535), the player lights' mask, the mute light's mode or the guide light's
+/// brightness.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_value_level(level: i32) -> MediusOutputValue {
+    MediusOutputValue {
+        level,
+        ..output_value(MediusOutputValueKind::Level)
+    }
+}
+
+/// A keyboard's light, lit or dark.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_value_on(on: bool) -> MediusOutputValue {
+    MediusOutputValue {
+        on: on.into(),
+        ..output_value(MediusOutputValueKind::On)
+    }
+}
+
+/// The colour of `MEDIUS_PAD_LIGHT_COLOUR`.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_value_colour(r: u8, g: u8, b: u8) -> MediusOutputValue {
+    MediusOutputValue {
+        r,
+        g,
+        b,
+        ..output_value(MediusOutputValueKind::Colour)
+    }
+}
+
+/// A trigger's effect.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_output_value_effect(effect: MediusTriggerEffect) -> MediusOutputValue {
+    MediusOutputValue {
+        effect,
+        ..output_value(MediusOutputValueKind::Effect)
+    }
+}
+
+/// No resistance.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_trigger_effect_off() -> MediusTriggerEffect {
+    MediusTriggerEffect {
+        kind: MediusPadEffectKind::Off as u8,
+        start: 0,
+        end: 0,
+        strength: 0,
+        hz: 0,
+    }
+}
+
+/// Resistance from zone `start` to zone `end`, 0 to 9.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_trigger_effect_feedback(
+    start: u8,
+    end: u8,
+    strength: u8,
+) -> MediusTriggerEffect {
+    MediusTriggerEffect {
+        kind: MediusPadEffectKind::Feedback as u8,
+        start,
+        end,
+        strength,
+        hz: 0,
+    }
+}
+
+/// Resistance from zone `start`, 2 to 7, that gives way at zone `end`, up to 8.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_trigger_effect_weapon(
+    start: u8,
+    end: u8,
+    strength: u8,
+) -> MediusTriggerEffect {
+    MediusTriggerEffect {
+        kind: MediusPadEffectKind::Weapon as u8,
+        start,
+        end,
+        strength,
+        hz: 0,
+    }
+}
+
+/// Vibration from zone `start` to zone `end`, 0 to 9, at `hz`.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_trigger_effect_vibration(
+    start: u8,
+    end: u8,
+    strength: u8,
+    hz: u8,
+) -> MediusTriggerEffect {
+    MediusTriggerEffect {
+        kind: MediusPadEffectKind::Vibration as u8,
+        start,
+        end,
+        strength,
+        hz,
+    }
+}
+
+// A transform with the pair's default amount. A target no constant names is carried through with amount 0
+// and refused by the call that takes the transform.
+fn transform(
+    op: MediusTransformOp,
+    source: MediusLockTarget,
+    dest: MediusLockTarget,
+) -> MediusTransform {
+    let blank = MediusTransform {
+        op: op as u8,
+        source,
+        dest,
+        level: 0,
+        amount: 0,
+    };
+    let amount = guard(None, || transform_from_c(&blank))
+        .map_or(0, |t| medius::Transform::new(t.op, t.source, t.dest).amount);
+    MediusTransform { amount, ..blank }
+}
+
+/// Give `dest` the `source` control, which then reads as untouched. Between values and mouse axes the factor
+/// is 1. A pair with a switch at one end gets its level from `medius_transform_past` or its amount from
+/// `medius_transform_amount`.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_transform_remap(
+    source: MediusLockTarget,
+    dest: MediusLockTarget,
+) -> MediusTransform {
+    transform(MediusTransformOp::Remap, source, dest)
+}
+
+/// Give `dest` the `source` control, which stays; otherwise as `medius_transform_remap`.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_transform_copy(
+    source: MediusLockTarget,
+    dest: MediusLockTarget,
+) -> MediusTransform {
+    transform(MediusTransformOp::Copy, source, dest)
+}
+
+/// Exchange two controls, with a factor of 1 between values and mouse axes. A swap with a switch at one end
+/// takes both `medius_transform_past` and `medius_transform_amount`.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_transform_swap(
+    a: MediusLockTarget,
+    b: MediusLockTarget,
+) -> MediusTransform {
+    transform(MediusTransformOp::Swap, a, b)
+}
+
+/// `transform` with its `level`. The destination is down while a value source is past it, or pressed once for
+/// each `level` counts of a mouse axis. The sign picks the side: 16000 is 16000 and up, -16000 is -16000 and
+/// down.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_transform_past(transform: MediusTransform, level: i32) -> MediusTransform {
+    MediusTransform { level, ..transform }
+}
+
+/// `transform` with its `amount`: what a switch source gives while it's down, or any other source's factor in
+/// 65536ths.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_transform_amount(
+    transform: MediusTransform,
+    amount: i32,
+) -> MediusTransform {
+    MediusTransform {
+        amount,
+        ..transform
+    }
+}
+
+/// `transform` with a factor for a value or motion source: 0.5 halves, -1 reverses.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_transform_scaled(
+    transform: MediusTransform,
+    factor: f64,
+) -> MediusTransform {
+    let scaled = medius::Transform::remap(medius::Axis::X, medius::Axis::Y).scaled(factor);
+    medius_transform_amount(transform, scaled.amount)
+}
+
+/// A [`MediusClipSource`] for a usage: a button, key, media usage, controller button, finger or keyboard
+/// light.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_clip_source_usage(usage: MediusUsage) -> MediusClipSource {
+    usage_source(usage)
+}
+
+/// A [`MediusClipSource`] for a mouse axis, by its counts in one native report. `axis` takes a
+/// `MEDIUS_AXIS_*` constant; an unnamed byte is carried through and refused by the call that takes the
+/// source.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_clip_source_axis(axis: u8) -> MediusClipSource {
+    control_source(MediusClipSourceKind::Axis, axis.into())
+}
+
+/// A [`MediusClipSource`] for a stick axis or trigger. `axis` takes a `MEDIUS_PAD_AXIS_*` constant; an
+/// unnamed byte is carried through and refused by the call that takes the source.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_clip_source_pad_axis(axis: u8) -> MediusClipSource {
+    control_source(MediusClipSourceKind::PadAxis, axis.into())
+}
+
+/// A [`MediusClipSource`] for a gyro or accelerometer axis. `axis` takes a `MEDIUS_PAD_MOTION_*` constant; an
+/// unnamed byte is carried through and refused by the call that takes the source.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_clip_source_pad_motion(axis: u8) -> MediusClipSource {
+    control_source(MediusClipSourceKind::PadMotion, axis.into())
+}
+
+/// A [`MediusClipSource`] for one axis of a finger's position. `axis` takes a `MEDIUS_PAD_TOUCH_AXIS_*`
+/// constant; an unnamed byte is carried through and refused by the call that takes the source.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_clip_source_pad_touch_axis(axis: u8) -> MediusClipSource {
+    control_source(MediusClipSourceKind::PadTouchAxis, axis.into())
+}
+
+/// A [`MediusClipSource`] for something the PC sends a controller. `output` takes a `MEDIUS_PAD_OUTPUT_*`
+/// constant; an unnamed byte is carried through and refused by the call that takes the source.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_clip_source_pad_output(output: u8) -> MediusClipSource {
+    control_source(MediusClipSourceKind::PadOutput, output.into())
+}
+
+/// A [`MediusClipSource`] for a bus event. `kind` takes a `MEDIUS_BUS_EVENT_KIND_*` constant; an unnamed byte
+/// is carried through and refused by the call that takes the source.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_clip_source_bus(kind: u8) -> MediusClipSource {
+    control_source(MediusClipSourceKind::Bus, kind.into())
+}
+
+/// The scale on `target`/`dir`, or `MEDIUS_LOCK_SCALE_PASS` when nothing covers it. Delegates to
+/// `medius::Locks::scale_of`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_locks_scale_of(
     locks: *const MediusLocks,
@@ -108,27 +526,18 @@ pub unsafe extern "C" fn medius_locks_scale_of(
     dir: u8,
 ) -> i16 {
     guard(MEDIUS_LOCK_SCALE_PASS, || {
-        if locks.is_null() || medius::Direction::from_u8(dir).is_none() {
+        let (false, Some(target), Some(dir)) = (
+            locks.is_null(),
+            lock_target_to_medius(target),
+            medius::Direction::from_u8(dir),
+        ) else {
             return MEDIUS_LOCK_SCALE_PASS;
-        }
-        let locks = unsafe { &*locks };
-        let n = (locks.n as usize).min(MEDIUS_MAX_LOCKS);
-        locks.entries[..n]
-            .iter()
-            .filter(|e| {
-                let both = MediusDirection::Both as u8;
-                lock_entry_covers(e, target)
-                    && (dir == both || e.direction == both || e.direction == dir)
-            })
-            .map(|e| e.scale)
-            // By magnitude: a signed minimum would rank -50 below 0 and report a reversal over the
-            // block applied to the delta.
-            .min_by_key(|s| (s.unsigned_abs(), *s))
-            .unwrap_or(MEDIUS_LOCK_SCALE_PASS)
+        };
+        medius::Locks::from(unsafe { &*locks }).scale_of(target, dir)
     })
 }
 
-/// Whether `target`/`dir` is blocked outright in `locks`.
+/// Whether `target`/`dir` is blocked outright in `locks`. Delegates to `medius::Locks::is_locked`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn medius_locks_is_locked(
     locks: *const MediusLocks,
@@ -136,15 +545,14 @@ pub unsafe extern "C" fn medius_locks_is_locked(
     dir: u8,
 ) -> bool {
     guard(false, || {
-        if dir == MediusDirection::Both as u8 {
-            return unsafe {
-                medius_locks_scale_of(locks, target, MediusDirection::Positive as u8)
-                    == MEDIUS_LOCK_SCALE_BLOCK
-                    && medius_locks_scale_of(locks, target, MediusDirection::Negative as u8)
-                        == MEDIUS_LOCK_SCALE_BLOCK
-            };
-        }
-        unsafe { medius_locks_scale_of(locks, target, dir) == MEDIUS_LOCK_SCALE_BLOCK }
+        let (false, Some(target), Some(dir)) = (
+            locks.is_null(),
+            lock_target_to_medius(target),
+            medius::Direction::from_u8(dir),
+        ) else {
+            return false;
+        };
+        medius::Locks::from(unsafe { &*locks }).is_locked(target, dir)
     })
 }
 
@@ -183,10 +591,7 @@ pub unsafe extern "C" fn medius_usage_event_is_held(
 
 // Momentary classes share their catch class numbers; `None` for a byte no `MEDIUS_CLASS_*` names.
 fn input_catch_class(class: u8) -> Option<MediusCatchClass> {
-    match class {
-        MEDIUS_CATCH_CLASS_BTN | MEDIUS_CATCH_CLASS_KEY | MEDIUS_CATCH_CLASS_MEDIA => Some(class),
-        _ => None,
-    }
+    medius::Class::from_u8(class).map(medius::Class::as_u8)
 }
 
 // Addresses nothing: the wildcard class with a real id, which subscribing refuses with
@@ -200,8 +605,9 @@ fn unaddressable() -> MediusCatchFilter {
     }
 }
 
-/// One momentary usage (button, key, or media), as `medius_device_lock` takes. An unnamed
-/// `usage.kind` yields a filter that subscribing refuses.
+/// One momentary usage: a button, key, media usage, controller button, finger or keyboard light. A finger's
+/// events carry its position as well as its contact. An unnamed `usage.kind` yields a filter that
+/// subscribing refuses.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_catch_filter_watch(usage: MediusUsage) -> MediusCatchFilter {
     match input_catch_class(usage.kind) {
@@ -236,29 +642,77 @@ pub extern "C" fn medius_catch_filter_watch_axes() -> MediusCatchFilter {
     blanket(MEDIUS_CATCH_CLASS_AXIS)
 }
 
-/// Write the four input-class filters to `out[0..4]`: buttons, keys, media and axes, everything
-/// `medius_device_input_events` can report.
+/// One stick axis or trigger of a controller. `axis` takes a `MEDIUS_PAD_AXIS_*` constant; any other byte
+/// yields a filter that subscribing refuses.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_catch_filter_watch_pad_axis(axis: u8) -> MediusCatchFilter {
+    match medius::PadAxis::from_u16(axis.into()) {
+        Some(axis) => exact(MEDIUS_CATCH_CLASS_PAD_AXIS, axis.as_u16()),
+        None => unaddressable(),
+    }
+}
+
+/// Every stick axis and trigger of a controller.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_catch_filter_watch_pad_axes() -> MediusCatchFilter {
+    blanket(MEDIUS_CATCH_CLASS_PAD_AXIS)
+}
+
+/// One gyro or accelerometer axis of a controller, as it changes. `axis` takes a `MEDIUS_PAD_MOTION_*`
+/// constant; any other byte yields a filter that subscribing refuses.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_catch_filter_watch_pad_motion(axis: u8) -> MediusCatchFilter {
+    match medius::PadMotion::from_u16(axis.into()) {
+        Some(axis) => exact(MEDIUS_CATCH_CLASS_PAD_MOTION, axis.as_u16()),
+        None => unaddressable(),
+    }
+}
+
+/// A controller's whole gyro and accelerometer, on every native report that carries them.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_catch_filter_watch_pad_motions() -> MediusCatchFilter {
+    blanket(MEDIUS_CATCH_CLASS_PAD_MOTION)
+}
+
+/// One thing the PC sends a controller: a motor, haptic, trigger effect or light. `output` takes a
+/// `MEDIUS_PAD_OUTPUT_*` constant; any other byte yields a filter that subscribing refuses.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_catch_filter_watch_pad_output(output: u8) -> MediusCatchFilter {
+    match medius::PadOutput::from_u16(output.into()) {
+        Some(output) => exact(MEDIUS_CATCH_CLASS_PAD_OUTPUT, output.as_u16()),
+        None => unaddressable(),
+    }
+}
+
+/// Everything the PC sends a controller.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_catch_filter_watch_pad_outputs() -> MediusCatchFilter {
+    blanket(MEDIUS_CATCH_CLASS_PAD_OUTPUT)
+}
+
+/// Write the input-class filters to `out[0..cap]`, everything `medius_device_input_events` can report:
+/// buttons, keys, media, axes, then a controller's buttons, sticks and triggers, motion and fingers.
+/// Returns how many there are, `MEDIUS_ALL_INPUT_FILTERS`; if more than `cap`, only `cap` were written.
 ///
 /// # Safety
-/// `out` must point to space for four `MediusCatchFilter`.
+/// `out` must point to space for `cap` `MediusCatchFilter`, or be null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn medius_catch_filter_all_input(out: *mut MediusCatchFilter) {
-    guard((), || {
-        if out.is_null() {
-            return;
+pub unsafe extern "C" fn medius_catch_filter_all_input(
+    out: *mut MediusCatchFilter,
+    cap: usize,
+) -> usize {
+    guard(0, || {
+        let all: [MediusCatchFilter; MEDIUS_ALL_INPUT_FILTERS] =
+            medius::CatchFilter::all_input().map(crate::convert::catch_filter_to_c);
+        if !out.is_null() {
+            unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), out, all.len().min(cap)) };
         }
-        let all = [
-            blanket(MEDIUS_CATCH_CLASS_BTN),
-            blanket(MEDIUS_CATCH_CLASS_KEY),
-            blanket(MEDIUS_CATCH_CLASS_MEDIA),
-            blanket(MEDIUS_CATCH_CLASS_AXIS),
-        ];
-        unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), out, all.len()) };
+        all.len()
     })
 }
 
 /// One traffic address: an endpoint, an interface, or a control endpoint number. `class` must be a
-/// traffic class (`MEDIUS_CATCH_CLASS_HID_IN` upwards).
+/// traffic class (`MEDIUS_CATCH_CLASS_HID_IN` to `MEDIUS_CATCH_CLASS_CLIP_TRANSFER`).
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_catch_filter_traffic(
     class: MediusCatchClass,
@@ -305,9 +759,10 @@ fn blanket(class: MediusCatchClass) -> MediusCatchFilter {
     }
 }
 
-/// `f` restricted to one direction, sign or edge. `direction` takes a `MEDIUS_DIRECTION_*` constant;
-/// an unnamed byte is carried through and refused at subscribe time with
-/// `MEDIUS_STATUS_ERR_INVALID_ARG`.
+/// `f` restricted to one direction, sign or edge. On a stick, trigger, motion axis or output,
+/// `MEDIUS_DIRECTION_POSITIVE` takes each event with the value above 0, and the one that takes it back
+/// to 0 or below; `MEDIUS_DIRECTION_NEGATIVE` is the same below 0. `direction` takes a `MEDIUS_DIRECTION_*` constant; an
+/// unnamed byte is carried through and refused at subscribe time with `MEDIUS_STATUS_ERR_INVALID_ARG`.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_catch_filter_with_direction(
     f: MediusCatchFilter,
@@ -352,7 +807,7 @@ pub extern "C" fn medius_catch_filter_outbound(f: MediusCatchFilter) -> MediusCa
     medius_catch_filter_with_direction(f, MediusDirection::Negative as u8)
 }
 
-/// Whether two filters name the same box table entry, whatever their captures.
+/// Whether two filters have one class, id and direction, whatever their captures.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_catch_filter_same_address(
     a: MediusCatchFilter,
@@ -361,10 +816,11 @@ pub extern "C" fn medius_catch_filter_same_address(
     (a.class, a.id, a.direction) == (b.class, b.id, b.direction)
 }
 
-/// Whether `class` is one of the four parsed-input classes, which arrive decoded and carry no packet.
+/// Whether `class` is one of the eight parsed-input classes, which arrive decoded and carry no packet.
+/// `MEDIUS_CATCH_CLASS_PAD_OUTPUT` and `_KEY_LIGHT` are neither input nor traffic.
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_catch_class_is_input(class: MediusCatchClass) -> bool {
-    class <= MEDIUS_CATCH_CLASS_AXIS
+    medius::CatchClass::from_u8(class).is_some_and(medius::CatchClass::is_input)
 }
 
 /// Whether `class` is one of the eight byte-oriented traffic classes.
@@ -629,6 +1085,12 @@ pub extern "C" fn medius_caps_has_mouse(caps: MediusCaps) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn medius_caps_has_keyboard(caps: MediusCaps) -> bool {
     guard(false, || medius::Caps::from(caps).has_keyboard())
+}
+
+/// Whether the clone has a controller. Delegates to `medius::Caps::has_pad`.
+#[unsafe(no_mangle)]
+pub extern "C" fn medius_caps_has_pad(caps: MediusCaps) -> bool {
+    guard(false, || medius::Caps::from(caps).has_pad())
 }
 
 /// Whether the clone is composite (multi-HID-interface). Delegates to `medius::Caps::is_composite`.

@@ -2,27 +2,33 @@
 //! ring, triggers and config, and ring/playback status.
 //!
 //! A firing trigger runs its clip verb on the box, with no host round trip. A [`ClipTrigger`] fires
-//! on a button, key or media edge; a [`ClipPacketTrigger`] on a packet crossing a traffic surface.
+//! on a native control, an output the PC sends a controller, a keyboard's light or a bus event; a
+//! [`ClipPacketTrigger`] on a packet crossing a traffic surface.
 
 use crate::protocol::opcode::{
-    CATCH_ID_ANY, CLIP_CFG_F_FINALIZED, CLIP_CFG_F_LOOP, CLIP_CFG_F_RETAIN, CLIP_CFG_F_RIDE,
-    CLIP_OP_PAUSE, CLIP_OP_RESTART, CLIP_OP_RESUME, CLIP_OP_START, CLIP_OP_STOP, CLIP_OP_TOGGLE,
-    CLIP_PKT_TRIG_ENTRY, CLIP_PKT_TRIG_MAX, CLIP_TRIG_F_CONSUME, CLIP_TRIG_F_RUN, CLIP_TRIG_MAX,
+    CATCH_CLS_BUS, CATCH_ID_ANY, CLIP_CFG_F_FINALIZED, CLIP_CFG_F_LOOP, CLIP_CFG_F_RETAIN,
+    CLIP_CFG_F_RIDE, CLIP_OP_PAUSE, CLIP_OP_RESTART, CLIP_OP_RESUME, CLIP_OP_START, CLIP_OP_STOP,
+    CLIP_OP_TOGGLE, CLIP_PKT_TRIG_ENTRY, CLIP_PKT_TRIG_MAX, CLIP_TRIG_ENTRY, CLIP_TRIG_F_CONSUME,
+    CLIP_TRIG_F_RUN, CLS_PAD_AXIS, CLS_PAD_MOTION, CLS_PAD_OUT, CLS_PAD_TOUCH, LOCK_CLS_AXIS,
     LOCK_DIR_BOTH, LOCK_DIR_NEG, LOCK_DIR_POS, MAX_PAYLOAD, PKT_MATCH_MAX, RESP_CLIP_HDR,
 };
 use crate::types::lock::blanket_from_scope;
-use crate::types::{Action, Blanket, CatchClass, Class, Direction, Setup, TrafficClass, Usage};
+use crate::types::{
+    Action, Axis, Blanket, BusEventKind, CatchClass, Class, Direction, Motion, OutputTarget,
+    OutputValue, PadAxis, PadHaptic, PadLight, PadMotion, PadMotor, PadOutput, PadStick, PadTouch,
+    PadTouchAxis, PadTrigger, ReleaseTarget, Setup, TrafficClass, Usage,
+};
 
-/// Edge of a trigger usage that fires its [`ClipTrigger`]. Encoded as [`Direction`] (`Both`=0,
-/// `Press`=1, `Release`=2).
+/// Edge that fires a [`ClipTrigger`]. A mouse axis or a bus event has one edge, which any of these names.
+/// Encoded as [`Direction`] (`Both`=0, `Press`=1, `Release`=2).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Edge {
     /// Either edge.
     Both = LOCK_DIR_BOTH,
-    /// Press edge (0 -> 1).
+    /// Press edge (0 -> 1): a usage pressed or a light lit, or a number that goes past its level.
     Press = LOCK_DIR_POS,
-    /// Release edge (1 -> 0).
+    /// Release edge (1 -> 0): a usage released or a light dark, or a number that comes back.
     Release = LOCK_DIR_NEG,
 }
 
@@ -57,7 +63,7 @@ impl From<Edge> for Direction {
 pub enum ClipAction {
     /// Rewind and play; a paused clip resumes instead.
     Start = CLIP_OP_START,
-    /// Stop, release held input and the clip auto-lock.
+    /// Stop and let go, as [`ClipHandle::stop`](crate::ClipHandle::stop) does.
     Stop = CLIP_OP_STOP,
     /// Halt mid-clip, retaining the cursor and held input.
     Pause = CLIP_OP_PAUSE,
@@ -86,35 +92,203 @@ impl ClipAction {
     }
 }
 
-/// Input trigger: the `edge` of a native `on` usage drives `action`, optionally consuming the input
-/// so the clone does not emit it. A managed set keyed by `(on, edge)`, like a lock.
+/// What fires a [`ClipTrigger`]: a native control, an output the PC sends a controller, a keyboard's light
+/// or a bus event. A packet fires a [`ClipPacketTrigger`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClipSource {
+    /// A native button, key, media usage, controller button or finger, or a keyboard's light. The id 0xFFFF
+    /// is any usage of the class.
+    Usage(Usage),
+    /// A mouse axis: its counts in one native report.
+    Axis(Axis),
+    /// A stick axis or trigger.
+    PadAxis(PadAxis),
+    /// A gyro or accelerometer axis.
+    PadMotion(PadMotion),
+    /// One axis of a finger's position.
+    PadTouchAxis(PadTouchAxis),
+    /// What the PC sends a controller: a motor's level, a haptic's loudest sample, an effect's strength,
+    /// a colour's brightest part, the player lights' mask, the mute light's mode or the guide light's
+    /// brightness.
+    PadOutput(PadOutput),
+    /// A bus event.
+    Bus(BusEventKind),
+}
+
+impl ClipSource {
+    /// Wire `(class, id)`.
+    pub fn class_id(self) -> (u8, u16) {
+        match self {
+            ClipSource::Usage(u) => u.class_id(),
+            ClipSource::Axis(a) => (LOCK_CLS_AXIS, a.as_u16()),
+            ClipSource::PadAxis(a) => (CLS_PAD_AXIS, a.as_u16()),
+            ClipSource::PadMotion(m) => (CLS_PAD_MOTION, m.as_u16()),
+            ClipSource::PadTouchAxis(a) => (CLS_PAD_TOUCH, a.as_u16()),
+            ClipSource::PadOutput(o) => (CLS_PAD_OUT, o.as_u16()),
+            ClipSource::Bus(k) => (CATCH_CLS_BUS, k as u16),
+        }
+    }
+
+    // `None` for a wildcard class, or a class or id nothing here names.
+    fn from_class_id(class: u8, id: u16) -> Option<ClipSource> {
+        Some(match class {
+            LOCK_CLS_AXIS => ClipSource::Axis(Axis::from_u16(id)?),
+            CLS_PAD_AXIS => ClipSource::PadAxis(PadAxis::from_u16(id)?),
+            CLS_PAD_MOTION => ClipSource::PadMotion(PadMotion::from_u16(id)?),
+            CLS_PAD_OUT => ClipSource::PadOutput(PadOutput::from_u16(id)?),
+            CATCH_CLS_BUS => ClipSource::Bus(BusEventKind::from_u8(id.try_into().ok()?)?),
+            _ => match PadTouchAxis::from_u16(id) {
+                Some(a) if class == CLS_PAD_TOUCH => ClipSource::PadTouchAxis(a),
+                _ => ClipSource::Usage(Usage::new(Class::from_u8(class)?, id)),
+            },
+        })
+    }
+
+    // Whether the source has a number, whose trigger names a level.
+    pub(crate) fn has_level(self) -> bool {
+        !matches!(self, ClipSource::Usage(_) | ClipSource::Bus(_))
+    }
+
+    // `edge`, or the one edge motion and a bus event have.
+    pub(crate) fn edge(self, edge: Edge) -> Edge {
+        match self {
+            ClipSource::Axis(_) | ClipSource::Bus(_) => Edge::Press,
+            _ => edge,
+        }
+    }
+}
+
+impl<T: Into<Usage>> From<T> for ClipSource {
+    fn from(u: T) -> ClipSource {
+        ClipSource::Usage(u.into())
+    }
+}
+
+macro_rules! clip_source_from {
+    ($($from:ident => $variant:ident,)+) => {
+        $(impl From<$from> for ClipSource {
+            fn from(v: $from) -> ClipSource {
+                ClipSource::$variant(v.into())
+            }
+        })+
+    };
+}
+
+clip_source_from! {
+    Axis => Axis,
+    PadAxis => PadAxis,
+    PadMotion => PadMotion,
+    PadTouchAxis => PadTouchAxis,
+    PadOutput => PadOutput,
+    PadMotor => PadOutput,
+    PadHaptic => PadOutput,
+    PadLight => PadOutput,
+    BusEventKind => Bus,
+}
+
+/// Trigger on a control or a bus event: the `edge` of `on` drives `action`, optionally hiding the control
+/// ([`consume`](Self::consume)). A managed set of up to [`CLIP_TRIG_MAX`](crate::CLIP_TRIG_MAX), keyed by
+/// `on`, `edge` and the level's sign.
+///
+/// ```
+/// # use medius::{Axis, BusEventKind, Button, ClipAction, ClipTrigger, Edge, PadAxis};
+/// ClipTrigger::new(Button::SIDE1, Edge::Press, ClipAction::Start).consume();
+/// ClipTrigger::new(PadAxis::RightTrigger, Edge::Press, ClipAction::Start).past(30000);
+/// ClipTrigger::new(Axis::Wheel, Edge::Press, ClipAction::Toggle).past(1).once_per_run();
+/// ClipTrigger::new(BusEventKind::Resume, Edge::Press, ClipAction::Restart);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClipTrigger {
-    /// Native button, key or media usage that fires the trigger.
-    pub on: Usage,
-    /// Edge that fires the trigger.
+    /// What fires the trigger.
+    pub on: ClipSource,
+    /// Edge that fires the trigger. One on a mouse axis or a bus event reads back as [`Edge::Press`].
     pub edge: Edge,
     /// Engine action the trigger drives.
     pub action: ClipAction,
-    /// Suppress the trigger input from the game PC while held.
+    /// Level a number reaches, with a sign: 16000 is 16000 and up, -16000 is -16000 and down. 0 for a
+    /// usage or a bus event.
+    pub level: i32,
+    /// Hide the control from its press edge until it's back; see [`consume`](Self::consume).
     pub consume: bool,
+    /// Fire on the first of several native reports in a row, for a mouse axis.
+    pub once_per_run: bool,
 }
 
 impl ClipTrigger {
-    /// Binding where `on`'s `edge` drives `action` and the clone still emits the input.
-    pub fn new(on: impl Into<Usage>, edge: Edge, action: ClipAction) -> ClipTrigger {
+    /// Trigger where `on`'s `edge` drives `action` and the clone still emits the input.
+    pub fn new(on: impl Into<ClipSource>, edge: Edge, action: ClipAction) -> ClipTrigger {
         ClipTrigger {
             on: on.into(),
             edge,
             action,
+            level: 0,
             consume: false,
+            once_per_run: false,
         }
     }
 
-    /// Suppress the trigger input from the game PC while it is held.
+    /// Level the number goes past. Every source but a usage and a bus event needs one.
+    pub fn past(mut self, level: i32) -> ClipTrigger {
+        self.level = level;
+        self
+    }
+
+    /// Hide the control once it's pressed or past the level: a usage until it's released, a number until it
+    /// comes back from the level, a mouse axis until the next native report. A controller output or a
+    /// keyboard's light is hidden from the real device, anything else from the game PC. On [`Edge::Release`]
+    /// this does nothing, and a bus event can't be hidden.
     pub fn consume(mut self) -> ClipTrigger {
         self.consume = true;
         self
+    }
+
+    /// Fire on the first of several native reports in a row that reach the level, instead of on each. For
+    /// a mouse axis alone.
+    pub fn once_per_run(mut self) -> ClipTrigger {
+        self.once_per_run = true;
+        self
+    }
+
+    // As the box holds it.
+    pub(crate) fn as_held(mut self) -> ClipTrigger {
+        self.edge = self.on.edge(self.edge);
+        self
+    }
+
+    pub(crate) fn flags(&self) -> u8 {
+        (if self.consume { CLIP_TRIG_F_CONSUME } else { 0 })
+            | (if self.once_per_run {
+                CLIP_TRIG_F_RUN
+            } else {
+                0
+            })
+    }
+
+    // `[what][n u8]` then `n` × `[class][id u16][edge][action][flags][level i32]`. Skips a wildcard
+    // class and an entry this crate has no names for.
+    pub(crate) fn decode_list(p: &[u8]) -> Option<Vec<ClipTrigger>> {
+        let rows = p.get(2..)?;
+        if rows.len() != usize::from(p[1]) * CLIP_TRIG_ENTRY {
+            return None;
+        }
+        Some(
+            rows.as_chunks::<CLIP_TRIG_ENTRY>()
+                .0
+                .iter()
+                .filter_map(|r| ClipTrigger::from_row(r))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn from_row(r: &[u8]) -> Option<ClipTrigger> {
+        Some(ClipTrigger {
+            on: ClipSource::from_class_id(r[0], u16::from_le_bytes([r[1], r[2]]))?,
+            edge: Edge::from_u8(r[3])?,
+            action: ClipAction::from_u8(r[4])?,
+            level: i32::from_le_bytes([r[6], r[7], r[8], r[9]]),
+            consume: r[5] & CLIP_TRIG_F_CONSUME != 0,
+            once_per_run: r[5] & CLIP_TRIG_F_RUN != 0,
+        })
     }
 }
 
@@ -385,28 +559,24 @@ pub struct ClipStatus {
     pub xfer_errs: u16,
     /// Raw reports and transfers discarded with the imperfect-clone opt-in off.
     pub gated: u16,
-    /// Buttons, keys and media the clip holds down, in one list.
+    /// Buttons, keys, media, controller buttons and fingers the clip holds down, in one list. The controller
+    /// values and outputs it set aren't listed.
     pub held: Vec<Usage>,
 }
 
-// Config tail offset, when the payload is exactly the shape its counts describe: scalar prefix,
-// `held_n` usages, `[autolock][flags][n_trig]`, `n_trig` input tuples, `[n_pkt]`, and `n_pkt` packet
-// entries each as long as its `mlen` says. Any other length is unreadable.
+// Config tail offset, when the payload is exactly the shape its counts describe: scalar prefix, `held_n`
+// usages, `[autolock u16][flags][n_pkt]`, and `n_pkt` packet entries each as long as its `mlen` says. Any
+// other length is unreadable.
 fn clip_config_offset(p: &[u8]) -> Option<usize> {
     if p.len() < RESP_CLIP_HDR {
         return None;
     }
     let cfg = RESP_CLIP_HDR + p[RESP_CLIP_HDR - 1] as usize * 3;
-    let n_trig = *p.get(cfg + 2)? as usize;
-    if n_trig > CLIP_TRIG_MAX {
-        return None;
-    }
-    let mut end = cfg + 3 + n_trig * 6;
-    let n_pkt = *p.get(end)? as usize;
+    let n_pkt = *p.get(cfg + 3)? as usize;
     if n_pkt > CLIP_PKT_TRIG_MAX {
         return None;
     }
-    end += 1;
+    let mut end = cfg + 4;
     for _ in 0..n_pkt {
         let mlen = *p.get(end + 7)? as usize;
         if mlen > PKT_MATCH_MAX {
@@ -418,7 +588,7 @@ fn clip_config_offset(p: &[u8]) -> Option<usize> {
 }
 
 impl ClipStatus {
-    /// Whether the clip holds `usage` (a button, key or media usage) down.
+    /// Whether the clip holds `usage` down.
     pub fn is_held(&self, usage: impl Into<Usage>) -> bool {
         let u = usage.into();
         self.held.contains(&u)
@@ -444,8 +614,9 @@ impl ClipStatus {
     }
 }
 
-/// Clip config read back from `RESP(CLIP)` (§4.15): autolock scope, loop/retain settings and both
-/// trigger kinds. The config view of the frame [`ClipStatus`] reads.
+/// Clip config read back from `RESP(CLIP)` (§4.15): autolock scope, loop/retain settings and packet
+/// triggers. The config view of the frame [`ClipStatus`] reads. The other triggers are in
+/// [`query_clip_triggers`](crate::Device::query_clip_triggers).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ClipSettings {
     /// Groups the clip locks while playing ([`set_autolock`](crate::ClipHandle::set_autolock)).
@@ -458,39 +629,18 @@ pub struct ClipSettings {
     pub finalized: bool,
     /// Whether clip motion rides native reports. `false` (the default) emits it at once.
     pub ride: bool,
-    /// Input triggers.
-    pub triggers: Vec<ClipTrigger>,
     /// Packet triggers in the box's order, each with its hit count.
     pub packet_triggers: Vec<ClipPacketTriggerEntry>,
 }
 
 impl ClipSettings {
-    // Skips a wildcard binding (no concrete class) and a packet trigger this crate has no names for.
+    // Skips a packet trigger this crate has no names for.
     pub(crate) fn from_payload(p: &[u8]) -> Option<ClipSettings> {
         let mut off = clip_config_offset(p)?;
-        let autolock = blanket_from_scope(p[off]);
-        let flags = p[off + 1];
-        let n_trig = p[off + 2] as usize;
-        off += 3;
-        let mut triggers = Vec::with_capacity(n_trig);
-        for _ in 0..n_trig {
-            if let (Some(class), Some(edge), Some(action)) = (
-                Class::from_u8(p[off]),
-                Edge::from_u8(p[off + 3]),
-                ClipAction::from_u8(p[off + 4]),
-            ) {
-                let id = u16::from_le_bytes([p[off + 1], p[off + 2]]);
-                triggers.push(ClipTrigger {
-                    on: Usage::new(class, id),
-                    edge,
-                    action,
-                    consume: p[off + 5] != 0,
-                });
-            }
-            off += 6;
-        }
-        let n_pkt = p[off] as usize;
-        off += 1;
+        let autolock = blanket_from_scope(u16::from_le_bytes([p[off], p[off + 1]]));
+        let flags = p[off + 2];
+        let n_pkt = p[off + 3] as usize;
+        off += 4;
         let mut packet_triggers = Vec::with_capacity(n_pkt);
         for _ in 0..n_pkt {
             let end = off + CLIP_PKT_TRIG_ENTRY + 2 * p[off + 7] as usize;
@@ -503,16 +653,19 @@ impl ClipSettings {
             retain: flags & CLIP_CFG_F_RETAIN != 0,
             finalized: flags & CLIP_CFG_F_FINALIZED != 0,
             ride: flags & CLIP_CFG_F_RIDE != 0,
-            triggers,
             packet_triggers,
         })
     }
 }
 
-/// Max edges on one [`ClipFrame`], matching the firmware's `CLIP_EDGES_MAX`.
+/// Max edges on one [`ClipFrame`].
 pub const CLIP_EDGES_MAX: usize = 8;
-/// Max raw reports on one [`ClipFrame`], matching the firmware's `CLIP_RAW_MAX`.
+/// Max raw reports on one [`ClipFrame`].
 pub const CLIP_RAW_MAX: usize = 8;
+/// Max controller moves on one [`ClipFrame`].
+pub const CLIP_MOVES_MAX: usize = 16;
+/// Max outputs on one [`ClipFrame`].
+pub const CLIP_OUTPUTS_MAX: usize = 16;
 /// Max encoded bytes of one [`ClipFrame`]: one `CLIP_APPEND` payload.
 pub const CLIP_ENTRY_MAX: usize = MAX_PAYLOAD;
 
@@ -533,8 +686,13 @@ pub(crate) struct TransferItem {
 /// Clip frame: everything the box does on one tick (§3.11).
 ///
 /// Any mix of cursor motion, wheel, pan, up to [`CLIP_EDGES_MAX`] edges, up to [`CLIP_RAW_MAX`] raw
-/// reports and any number of control transfers, encoding to at most [`CLIP_ENTRY_MAX`] bytes;
+/// reports, up to [`CLIP_MOVES_MAX`] controller moves, up to [`CLIP_OUTPUTS_MAX`] outputs and any number of
+/// control transfers, encoding to at most [`CLIP_ENTRY_MAX`] bytes;
 /// [`append`](crate::ClipHandle::append) checks that.
+///
+/// A frame's controller moves and edges reach the PC in one report. A controller value or an output stays
+/// until a later frame or a live command changes it. When the clip ends or stops, each goes back to what the
+/// [`Device`](crate::Device) last asked for.
 ///
 /// Raw reports and transfers need the imperfect-clone opt-in when the frame plays, not when it is
 /// appended. With it off the box discards them and counts each in [`ClipStatus::gated`].
@@ -563,6 +721,8 @@ pub struct ClipFrame {
     pub(crate) edges: Vec<(Usage, Action)>,
     pub(crate) raw: Vec<RawItem>,
     pub(crate) transfers: Vec<TransferItem>,
+    pub(crate) moves: Vec<Motion>,
+    pub(crate) outputs: Vec<(OutputTarget, Option<OutputValue>)>,
 }
 
 impl ClipFrame {
@@ -590,7 +750,7 @@ impl ClipFrame {
         self
     }
 
-    /// Edge on a button, key or media usage.
+    /// Edge on a button, key, media usage, controller button or finger.
     pub fn edge(mut self, usage: impl Into<Usage>, action: Action) -> ClipFrame {
         self.edges.push((usage.into(), action));
         self
@@ -601,9 +761,16 @@ impl ClipFrame {
         self.edge(usage, Action::Press)
     }
 
-    /// Soft-release a usage: clear the injected press and leave a hold on the real device intact.
-    pub fn release(self, usage: impl Into<Usage>) -> ClipFrame {
-        self.edge(usage, Action::SoftRelease)
+    /// Release, like [`Device::release`](crate::Device::release): clear an injected press and leave a hold
+    /// on the real device intact, or give an output back to the PC.
+    pub fn release(mut self, target: impl Into<ReleaseTarget>) -> ClipFrame {
+        match target.into() {
+            ReleaseTarget::Usage(u) => self.edge(u, Action::SoftRelease),
+            ReleaseTarget::Output(o) => {
+                self.outputs.push((o, None));
+                self
+            }
+        }
     }
 
     /// Force-release a usage: mask a hold on the real device too.
@@ -632,6 +799,46 @@ impl ClipFrame {
         self
     }
 
+    fn pad_move(mut self, motion: Motion) -> ClipFrame {
+        self.moves.push(motion);
+        self
+    }
+
+    /// Both axes of a stick, as [`Device::move_stick`](crate::Device::move_stick) sets them.
+    pub fn move_stick(self, stick: PadStick, x: i32, y: i32) -> ClipFrame {
+        self.pad_move(Motion::Stick { stick, x, y })
+    }
+
+    /// A trigger's pull, as [`Device::move_trigger`](crate::Device::move_trigger) sets it.
+    pub fn move_trigger(self, trigger: PadTrigger, value: i32) -> ClipFrame {
+        self.pad_move(Motion::Trigger { trigger, value })
+    }
+
+    /// The gyro, as [`Device::move_gyro`](crate::Device::move_gyro) sets it.
+    pub fn move_gyro(self, x: i32, y: i32, z: i32) -> ClipFrame {
+        self.pad_move(Motion::Gyro { x, y, z })
+    }
+
+    /// The accelerometer, as [`Device::move_accel`](crate::Device::move_accel) sets it.
+    pub fn move_accel(self, x: i32, y: i32, z: i32) -> ClipFrame {
+        self.pad_move(Motion::Accel { x, y, z })
+    }
+
+    /// A finger's position, as [`Device::move_finger`](crate::Device::move_finger) sets it.
+    pub fn move_finger(self, finger: PadTouch, x: u16, y: u16) -> ClipFrame {
+        self.pad_move(Motion::Finger { finger, x, y })
+    }
+
+    /// Output, as [`Device::output`](crate::Device::output) sets one.
+    pub fn output(
+        mut self,
+        target: impl Into<OutputTarget>,
+        value: impl Into<OutputValue>,
+    ) -> ClipFrame {
+        self.outputs.push((target.into(), Some(value.into())));
+        self
+    }
+
     /// Ring bytes this frame takes; at most [`CLIP_ENTRY_MAX`] for a frame
     /// [`append`](crate::ClipHandle::append) accepts.
     pub fn byte_len(&self) -> usize {
@@ -644,7 +851,15 @@ impl ClipFrame {
                 .iter()
                 .map(|t| 9 + t.out.len())
                 .sum::<usize>()
-            + !self.transfers.is_empty() as usize;
+            + !self.transfers.is_empty() as usize
+            + !self.moves.is_empty() as usize
+            + self.moves.iter().map(|m| m.fields().len()).sum::<usize>()
+            + !self.outputs.is_empty() as usize
+            + self
+                .outputs
+                .iter()
+                .map(|(t, v)| 4 + v.map_or(0, |_| t.data_len()))
+                .sum::<usize>();
         // Cursor motion, or a frame that carries nothing else, is an XY field.
         let xy = (self.dx != 0 || self.dy != 0 || motion + items == 0) as usize * 4;
         1 + xy + motion + items
@@ -704,14 +919,14 @@ impl ClipBuilder {
         self.frame(ClipFrame::new().edge(input, action))
     }
 
-    /// Frame pressing a button, key or media usage, like [`Device::press`](crate::Device::press).
+    /// Frame pressing a usage, like [`Device::press`](crate::Device::press).
     pub fn press(&mut self, usage: impl Into<Usage>) -> &mut Self {
         self.edge(usage, Action::Press)
     }
 
-    /// Frame soft-releasing a usage (clears the injected press; a hold on the real device stays).
-    pub fn release(&mut self, usage: impl Into<Usage>) -> &mut Self {
-        self.edge(usage, Action::SoftRelease)
+    /// Frame with one release (see [`ClipFrame::release`]).
+    pub fn release(&mut self, target: impl Into<ReleaseTarget>) -> &mut Self {
+        self.frame(ClipFrame::new().release(target))
     }
 
     /// Frame force-releasing a usage (masks a hold on the real device too).
@@ -727,6 +942,40 @@ impl ClipBuilder {
     /// Frame with one control transfer (see [`ClipFrame::transfer`]).
     pub fn transfer(&mut self, ep: u8, setup: Setup, out: impl Into<Vec<u8>>) -> &mut Self {
         self.frame(ClipFrame::new().transfer(ep, setup, out))
+    }
+
+    /// Frame moving a stick (see [`ClipFrame::move_stick`]).
+    pub fn move_stick(&mut self, stick: PadStick, x: i32, y: i32) -> &mut Self {
+        self.frame(ClipFrame::new().move_stick(stick, x, y))
+    }
+
+    /// Frame moving a trigger (see [`ClipFrame::move_trigger`]).
+    pub fn move_trigger(&mut self, trigger: PadTrigger, value: i32) -> &mut Self {
+        self.frame(ClipFrame::new().move_trigger(trigger, value))
+    }
+
+    /// Frame moving the gyro (see [`ClipFrame::move_gyro`]).
+    pub fn move_gyro(&mut self, x: i32, y: i32, z: i32) -> &mut Self {
+        self.frame(ClipFrame::new().move_gyro(x, y, z))
+    }
+
+    /// Frame moving the accelerometer (see [`ClipFrame::move_accel`]).
+    pub fn move_accel(&mut self, x: i32, y: i32, z: i32) -> &mut Self {
+        self.frame(ClipFrame::new().move_accel(x, y, z))
+    }
+
+    /// Frame moving a finger (see [`ClipFrame::move_finger`]).
+    pub fn move_finger(&mut self, finger: PadTouch, x: u16, y: u16) -> &mut Self {
+        self.frame(ClipFrame::new().move_finger(finger, x, y))
+    }
+
+    /// Frame with one output (see [`ClipFrame::output`]).
+    pub fn output(
+        &mut self,
+        target: impl Into<OutputTarget>,
+        value: impl Into<OutputValue>,
+    ) -> &mut Self {
+        self.frame(ClipFrame::new().output(target, value))
     }
 
     /// Number of entries.

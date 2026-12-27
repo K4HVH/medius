@@ -8,7 +8,7 @@ use crate::protocol::opcode::{Q_CAPS, Q_CLIP, Q_DEVICE_INFO, Q_STATS};
 use crate::protocol::{FrameType, MIN_PROTO_VER, PROTO_VER, Resp, parse_resp};
 use crate::types::{ClipStatus, Stats};
 
-use super::correlation;
+use super::correlation::{self, Unread};
 use super::keepalive::KeepaliveCtx;
 use super::reconnect::reapply_locked;
 use super::slot::TransportSlot;
@@ -71,9 +71,16 @@ impl Pending {
     }
 }
 
+/// The queries sent ahead of the first command to set anything. A release of what it sets moves the
+/// session count from theirs, and a box with no clone up drops the command.
+pub(crate) struct SessionMark {
+    pub(crate) stats: Unread,
+    pub(crate) clone: Unread,
+}
+
 /// Device-chip hellos seen by the reader, the recovery a hello owes, and the `RESP(STATS)` session
 /// counter.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct RestartWatch {
     state: Mutex<Watch>,
     for_update: AtomicBool,
@@ -81,7 +88,7 @@ pub(crate) struct RestartWatch {
     boots: AtomicU64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Watch {
     // The chip has replied on this link since its last hello, so another hello is a new boot.
     armed: bool,
@@ -93,6 +100,8 @@ struct Watch {
     booted: bool,
     // `RESP(STATS)` session at the last read; it changes each time the box releases host-set state.
     session: Option<u16>,
+    // Replaces `session` once its replies are in.
+    mark: Option<SessionMark>,
     represent_until: Option<Instant>,
 }
 
@@ -201,17 +210,41 @@ impl RestartWatch {
     }
 
     pub(crate) fn note_session(&self, session: u16) {
-        self.state.lock().session = Some(session);
+        let mut w = self.state.lock();
+        w.session = Some(session);
+        w.mark = None;
+    }
+
+    pub(crate) fn mark_session(&self, mark: SessionMark) {
+        self.state.lock().mark = Some(mark);
+    }
+
+    fn mark(&self) -> Option<u64> {
+        self.state.lock().mark.as_ref().map(|m| m.stats.gen_id)
     }
 
     fn session_is(&self, session: u16) -> bool {
-        self.state.lock().session == Some(session)
+        let w = self.state.lock();
+        w.mark.is_none() && w.session == Some(session)
     }
 
-    // Records `session` and says whether it moved since the last reading.
-    fn session_moved(&self, session: u16) -> bool {
+    // Records `session` and says whether it moved since the mark, or since the last reading, or the mark
+    // found no clone. `mark` is the one there when the reading was asked for: the box replies in order, so
+    // its replies are in unless they were lost.
+    fn session_moved(&self, session: u16, mark: Option<u64>) -> bool {
         let mut w = self.state.lock();
-        w.session.replace(session).is_some_and(|was| was != session)
+        if w.mark.as_ref().map(|m| m.stats.gen_id) != mark {
+            return false;
+        }
+        let mut dropped = false;
+        if let Some(m) = w.mark.take() {
+            if let Some(Resp::Stats(s)) = m.stats.reply() {
+                w.session = Some(s.session);
+            }
+            dropped = matches!(m.clone.reply(), Some(Resp::DeviceInfo(d)) if !d.is_cloned());
+        }
+        let was = w.session.replace(session);
+        dropped || was.is_some_and(|was| was != session)
     }
 
     // A command was sent that may present the clone again.
@@ -234,12 +267,14 @@ impl RestartWatch {
     }
 }
 
-// Whether the box released host-set session state since the counter's last reading.
+// Whether the box released host-set session state since the counter's last reading, or dropped it for want
+// of a clone.
 pub(crate) fn session_released(ctx: &KeepaliveCtx) -> bool {
+    let mark = ctx.restart.mark();
     let Some(stats) = read_stats(ctx) else {
         return false;
     };
-    if !ctx.restart.session_moved(stats.session) {
+    if !ctx.restart.session_moved(stats.session, mark) {
         return false;
     }
     trace_event!(
@@ -308,6 +343,7 @@ pub(crate) fn step(ctx: &KeepaliveCtx, cause: Cause) -> Outcome {
     };
     let sent = {
         let _serial = ctx.catch_lock.lock();
+        ctx.events.lock().forget_state();
         reapply_locked(
             &ctx.transport,
             &ctx.write_lock,

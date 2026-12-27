@@ -1,4 +1,5 @@
 use crate::error::{Error, Result};
+use crate::link::StateGuard;
 use crate::link::reconcile::StoredRewrite;
 use crate::protocol::command::rewrite_payload;
 use crate::protocol::opcode::{
@@ -43,7 +44,7 @@ impl Device {
     // last slot. The async wrapper, which checks the opt-in first, gets the check too. The guard
     // isn't reentrant: taking it again in `set_rewrite_send_locked` would deadlock.
     pub(crate) fn set_rewrite_checked(&self, rule: &RewriteRule) -> Result<()> {
-        let _serial = self.link.reassert_guard();
+        let guard = self.link.state_guard();
         {
             let d = self.link.desired().lock();
             let key = to_stored(rule).key();
@@ -63,16 +64,16 @@ impl Device {
                 });
             }
         }
-        self.set_rewrite_send_locked(rule)
+        self.set_rewrite_send_locked(&guard, rule)
     }
 
     // No opt-in pre-check, so the async wrapper can gate on the async query path. The caller holds
     // the re-assert guard, so a concurrent remove/clear cannot interleave. Recorded before the
     // write so a racing reconnect replays it; rolled back if the frame was never sent.
-    fn set_rewrite_send_locked(&self, rule: &RewriteRule) -> Result<()> {
+    fn set_rewrite_send_locked(&self, guard: &StateGuard<'_>, rule: &RewriteRule) -> Result<()> {
         let stored = to_stored(rule);
         let undo = self.link.desired().lock().apply_rewrite(stored);
-        let sent = self.link.send(
+        let sent = guard.set(
             FrameType::Rewrite,
             &rewrite_payload(
                 rule.class.as_u8(),
@@ -104,9 +105,9 @@ impl Device {
         let key = to_stored(rule).key();
         // Serialised against re-asserts, or a keepalive tick can re-send a stale add after the
         // remove and leave the rule live.
-        let _serial = self.link.reassert_guard();
-        let undo = self.link.desired().lock().remove_rewrite(key);
-        let sent = self.link.send(
+        let guard = self.link.state_guard();
+        self.link.desired().lock().remove_rewrite(key);
+        guard.let_go(
             FrameType::Rewrite,
             &rewrite_payload(
                 rule.class.as_u8(),
@@ -119,26 +120,16 @@ impl Device {
                 &rule.mask,
                 &[],
             ),
-        );
-        if sent.is_err() {
-            self.link.desired().lock().restore_rewrite(undo);
-        }
-        sent
+        )
     }
 
     /// `REWRITE` clear (§3.14): drop the whole table (the `class 0xFF, id 0xFFFF, state 0` blanket).
     /// Always clears the crate's held rules, whatever the opt-in.
     pub fn clear_rewrite(&self) -> Result<()> {
-        // Serialised against re-asserts; the snapshot restores the rules if the send fails (the box
-        // still holds them).
-        let _serial = self.link.reassert_guard();
-        let held = {
-            let mut d = self.link.desired().lock();
-            let held = d.held_rewrites();
-            d.clear_rewrites();
-            held
-        };
-        let sent = self.link.send(
+        // Serialised against re-asserts, as `remove_rewrite`.
+        let guard = self.link.state_guard();
+        self.link.desired().lock().clear_rewrites();
+        guard.let_go(
             FrameType::Rewrite,
             &rewrite_payload(
                 RewriteClass::Any.as_u8(),
@@ -151,14 +142,7 @@ impl Device {
                 &[],
                 &[],
             ),
-        );
-        if sent.is_err() {
-            let mut d = self.link.desired().lock();
-            for r in held {
-                d.apply_rewrite(r);
-            }
-        }
-        sent
+        )
     }
 
     /// `QUERY(REWRITE)` → [`RewriteTable`] (§4.17): table summary (flags, generation, a row per rule
@@ -212,6 +196,7 @@ pub(crate) fn validate_rule(rule: &RewriteRule) -> Result<()> {
         return Err(Error::RelativeDirection {
             direction: rule.direction,
             what: "rewrite rule",
+            takes: "Both, Positive or Negative",
         });
     }
     if !rule.action.is_valid_for(rule.class) {
@@ -233,7 +218,7 @@ pub(crate) fn validate_rule(rule: &RewriteRule) -> Result<()> {
             cap: room,
         });
     }
-    // Mirrors the box's head caps (rewrite_tab.h): 64 bytes on a report surface, 8+2048 on control.
+    // Mirrors the box's head caps: 64 bytes on a report surface, 8+2048 on control.
     const HEAD_REPORT: usize = 64;
     const HEAD_CONTROL: usize = 8 + 2048;
     let plen = rule.payload.len();

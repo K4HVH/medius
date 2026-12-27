@@ -9,15 +9,17 @@ pub(crate) mod reconnect;
 pub(crate) mod restart;
 pub(crate) mod slot;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::error::{Error, Result};
+use crate::protocol::opcode::{Q_DEVICE_INFO, Q_STATS};
 use crate::protocol::{FrameType, encode};
 use crate::transport::serial::{CTRL_BAUD, LEGACY_CTRL_BAUD};
 use crate::transport::{Opener, Transport};
@@ -26,9 +28,9 @@ use crate::types::{CountersSnapshot, LogLine};
 use catch::CatchReg;
 use correlation::PendingEntry;
 use counters::Counters;
-use reconcile::DesiredState;
+use reconcile::{DesiredState, send_let_gos};
 use reconnect::BoxIdentity;
-use restart::RestartWatch;
+use restart::{RestartWatch, SessionMark};
 use slot::TransportSlot;
 
 /// Default `RESP` wait before [`Error::QueryTimeout`](crate::Error::QueryTimeout).
@@ -57,8 +59,8 @@ pub(crate) struct LinkInner {
     desired: Arc<Mutex<DesiredState>>,
     events: Arc<Mutex<CatchReg>>,
     catch_gen: Arc<AtomicU64>,
-    // Serialises catch subscribe/unsubscribe and rewrite-table changes (each with its send) against
-    // re-asserts, so the box never ends up holding what the host dropped.
+    // Serialises each change to `desired` and its send against re-asserts, so the box never ends up
+    // holding what the host dropped.
     catch_lock: Arc<Mutex<()>>,
     counters: Arc<Counters>,
     stop: Arc<AtomicBool>,
@@ -150,6 +152,7 @@ impl Link {
                 seq: Arc::clone(&seq),
                 counters: Arc::clone(&counters),
                 desired: Arc::clone(&desired),
+                events: Arc::clone(&events),
                 reconnect_lock: Arc::clone(&reconnect_lock),
                 identity: Arc::clone(&identity),
                 catch_lock: Arc::clone(&catch_lock),
@@ -165,6 +168,7 @@ impl Link {
             seq: Arc::clone(&seq),
             counters: Arc::clone(&counters),
             desired: Arc::clone(&desired),
+            events: Arc::clone(&events),
             catch_lock: Arc::clone(&catch_lock),
             stop: Arc::clone(&stop),
             cadence: keepalive_cadence,
@@ -208,18 +212,21 @@ impl Link {
     }
 
     pub(crate) fn send_with_seq(&self, seq: u8, ty: FrameType, payload: &[u8]) -> Result<()> {
+        self.send_all(&[(seq, ty, payload)])
+    }
+
+    // Sends the frames in one write.
+    fn send_all(&self, frames: &[(u8, FrameType, &[u8])]) -> Result<()> {
         if let Some(got) = self.update_only()
-            && !is_update_path(ty, payload)
+            && !frames.iter().all(|&(_, ty, p)| is_update_path(ty, p))
         {
             return Err(Error::BadProtoVer { got });
         }
-        write_frame(
+        write_frames(
             &self.inner.transport,
             &self.inner.write_lock,
             &self.inner.counters,
-            seq,
-            ty,
-            payload,
+            frames,
         )
     }
 
@@ -305,10 +312,15 @@ impl Link {
         &self.inner.restart
     }
 
-    // Held across a rewrite-table change and its send, so a re-assert can't leave the box holding a
-    // rule DesiredState dropped. Same lock as the catch path.
-    pub(crate) fn reassert_guard(&self) -> parking_lot::MutexGuard<'_, ()> {
-        self.inner.catch_lock.lock()
+    // Taken ahead of a change to `DesiredState` and held across its send, so a re-assert can't leave
+    // the box holding what DesiredState dropped. Not reentrant.
+    pub(crate) fn state_guard(&self) -> StateGuard<'_> {
+        let serial = self.inner.catch_lock.lock();
+        StateGuard {
+            link: self,
+            idle: Cell::new(self.inner.desired.lock().is_idle()),
+            _serial: serial,
+        }
     }
 
     pub(crate) fn updates_rx(&self) -> &flume::Receiver<Vec<u8>> {
@@ -349,6 +361,69 @@ impl Link {
     }
 }
 
+// Sends the commands `DesiredState` records.
+pub(crate) struct StateGuard<'a> {
+    link: &'a Link,
+    // Nothing was held when the guard was taken, and nothing has been set under it.
+    idle: Cell<bool>,
+    _serial: MutexGuard<'a, ()>,
+}
+
+impl StateGuard<'_> {
+    /// Sends a command that sets something the keepalive holds.
+    pub(crate) fn set(&self, ty: FrameType, payload: &[u8]) -> Result<()> {
+        self.set_with_seq(self.link.next_seq(), ty, payload)
+    }
+
+    pub(crate) fn set_with_seq(&self, seq: u8, ty: FrameType, payload: &[u8]) -> Result<()> {
+        self.send_let_gos()?;
+        if !self.idle.get() {
+            return self.link.send_with_seq(seq, ty, payload);
+        }
+        // The keepalive reads the box's session count only while something is held, so a release from
+        // before this would read as one of what this sets. One write: the queries can't hold the command up.
+        let mark = SessionMark {
+            stats: self.link.register_unread(Q_STATS),
+            clone: self.link.register_unread(Q_DEVICE_INFO),
+        };
+        let (stats, clone) = (mark.stats.seq, mark.clone.seq);
+        self.link.inner.restart.mark_session(mark);
+        self.link.send_all(&[
+            (stats, FrameType::Query, &[Q_STATS]),
+            (clone, FrameType::Query, &[Q_DEVICE_INFO]),
+            (seq, ty, payload),
+        ])?;
+        self.idle.set(false);
+        Ok(())
+    }
+
+    /// Sends a command that lets something go. One the link can't take goes ahead of the next command,
+    /// the next tick or a reconnect's replay.
+    pub(crate) fn let_go(&self, ty: FrameType, payload: &[u8]) -> Result<()> {
+        self.let_go_all(ty, [payload])
+    }
+
+    pub(crate) fn let_go_all<P: AsRef<[u8]>>(
+        &self,
+        ty: FrameType,
+        payloads: impl IntoIterator<Item = P>,
+    ) -> Result<()> {
+        {
+            let mut desired = self.link.inner.desired.lock();
+            for payload in payloads {
+                desired.let_go(ty, payload.as_ref());
+            }
+        }
+        self.send_let_gos()
+    }
+
+    fn send_let_gos(&self) -> Result<()> {
+        send_let_gos(&self.link.inner.desired, |ty, payload| {
+            self.link.send(ty, payload)
+        })
+    }
+}
+
 fn write_frame(
     transport: &TransportSlot,
     write_lock: &Mutex<()>,
@@ -357,24 +432,38 @@ fn write_frame(
     ty: FrameType,
     payload: &[u8],
 ) -> Result<()> {
+    write_frames(transport, write_lock, counters, &[(seq, ty, payload)])
+}
+
+fn write_frames(
+    transport: &TransportSlot,
+    write_lock: &Mutex<()>,
+    counters: &Counters,
+    frames: &[(u8, FrameType, &[u8])],
+) -> Result<()> {
     if let Some(got) = transport.refused() {
         return Err(crate::Error::BadProtoVer { got });
     }
-    let frame = encode(ty, seq, payload)?;
+    let mut bytes = Vec::new();
+    for &(seq, ty, payload) in frames {
+        bytes.extend(encode(ty, seq, payload)?);
+    }
     let current = transport.current();
     {
         let _guard = write_lock.lock();
-        current.write_all(&frame)?;
+        current.write_all(&bytes)?;
     }
-    counters.inc_tx();
-    trace_event!(
-        target: "medius::transport",
-        tracing::Level::TRACE,
-        dir = "tx",
-        opcode = u8::from(ty),
-        seq,
-        len = payload.len(),
-    );
+    for &(_seq, _ty, _payload) in frames {
+        counters.inc_tx();
+        trace_event!(
+            target: "medius::transport",
+            tracing::Level::TRACE,
+            dir = "tx",
+            opcode = u8::from(_ty),
+            seq = _seq,
+            len = _payload.len(),
+        );
+    }
     Ok(())
 }
 

@@ -16,8 +16,8 @@ use crate::protocol::opcode::{
 ///
 /// | Constant | Same as | Classes |
 /// |---|---|---|
-/// | [`Direction::PRESS`] | `Positive` | button, key, media |
-/// | [`Direction::RELEASE`] | `Negative` | button, key, media |
+/// | [`Direction::PRESS`] | `Positive` | button, key, media, controller button, finger, keyboard light |
+/// | [`Direction::RELEASE`] | `Negative` | button, key, media, controller button, finger, keyboard light |
 /// | [`Direction::IN`] | `Positive` | traffic: device to PC |
 /// | [`Direction::OUT`] | `Negative` | traffic: PC to device |
 #[repr(u8)]
@@ -32,10 +32,11 @@ pub enum Direction {
     /// Release edge, negative sign or OUT flow.
     Negative = LOCK_DIR_NEG,
     /// Axis sign along the bearing (the injected direction), not a fixed axis sign. Inert while no
-    /// bearing is live. Axes only.
+    /// bearing is live. For anything but a button, key, media usage, finger or keyboard light. On a
+    /// controller the bearing is the sign of the value a move set.
     With = LOCK_DIR_WITH,
     /// Axis sign opposing the bearing (the injected direction), not a fixed axis sign. Inert while no
-    /// bearing is live. Axes only.
+    /// bearing is live. Takes the same targets as [`With`](Self::With).
     Against = LOCK_DIR_AGAINST,
 }
 
@@ -68,10 +69,10 @@ impl Direction {
 
     /// Whether this direction is relative to the bearing.
     ///
-    /// Only the relative-axis class reads one. These refuse one with
-    /// [`Error::RelativeDirection`](crate::Error::RelativeDirection): a catch subscription (addressed
-    /// before any injection), a button, key or media lock (no bearing), and a clip packet trigger. A
-    /// clip input trigger's edge is the three-variant [`Edge`](crate::Edge).
+    /// Only a lock reads one. These refuse one with
+    /// [`Error::RelativeDirection`](crate::Error::RelativeDirection): a lock on a button, key, media usage,
+    /// finger or keyboard light, a catch subscription and a clip packet trigger. A
+    /// [`ClipTrigger`](crate::ClipTrigger) takes an [`Edge`](crate::Edge).
     pub fn is_relative(self) -> bool {
         matches!(self, Direction::With | Direction::Against)
     }

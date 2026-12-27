@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ctypes
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from . import _native
 from ._device import Device
@@ -20,6 +20,7 @@ from ._types import (
     CatchState,
     ClipSettings,
     ClipStatus,
+    ClipTrigger,
     EmitPace,
     Health,
     ImperfectStatus,
@@ -28,6 +29,11 @@ from ._types import (
     Locks,
     MotionEvent,
     MouseCaps,
+    PadAxisEvent,
+    PadCaps,
+    PadMotionEvent,
+    PadOutputEvent,
+    PadTouchEvent,
     Rate,
     RecordedFrame,
     Stats,
@@ -39,6 +45,7 @@ from ._types import (
     catch_state_to_c,
     clip_settings_to_c,
     clip_status_to_c,
+    clip_triggers_to_c,
     device_info_to_c,
     health_to_c,
     imperfect_to_c,
@@ -46,6 +53,11 @@ from ._types import (
     locks_to_c,
     motion_event_to_c,
     mouse_caps_to_c,
+    pad_axis_event_to_c,
+    pad_caps_to_c,
+    pad_motion_event_to_c,
+    pad_output_event_to_c,
+    pad_touch_event_to_c,
     rate_to_c,
     stats_to_c,
     traffic_event_to_c,
@@ -55,7 +67,8 @@ from ._types import (
 
 
 class MockBox:
-    """A scriptable in-process fake box for hardware-free testing."""
+    """A scriptable in-process fake box for hardware-free testing. A subscription starts with the state
+    the last push of each class left, stamped 0."""
 
     def __init__(self):
         if not _native.HAS_MOCK:
@@ -101,6 +114,9 @@ class MockBox:
 
     def set_kbd_caps(self, caps: KbdCaps):
         _native.lib.medius_mock_set_kbd_caps(self._handle, kbd_caps_to_c(caps))
+
+    def set_pad_caps(self, caps: PadCaps):
+        _native.lib.medius_mock_set_pad_caps(self._handle, pad_caps_to_c(caps))
 
     def set_rate(self, rate: Rate):
         _native.lib.medius_mock_set_rate(self._handle, rate_to_c(rate))
@@ -183,6 +199,10 @@ class MockBox:
         `set_imperfect_status` before a consuming trigger. `ClipHandle.bind_packet` adds to the kept
         set, and `clip_packet` runs packets through it."""
         _native.lib.medius_mock_set_clip_settings(self._handle, clip_settings_to_c(settings))
+
+    def set_clip_triggers(self, triggers: List[ClipTrigger]):
+        """Set the mock's `Device.query_clip_triggers` reply."""
+        _native.lib.medius_mock_set_clip_triggers(self._handle, clip_triggers_to_c(triggers))
 
     def clip_packet(
         self, traffic_class: TrafficClass, id: int, direction: Direction, head: bytes
@@ -269,6 +289,24 @@ class MockBox:
         clock = _enum(clock, ClockDomain, "clock")
         c = traffic_event_to_c(event)
         _native.lib.medius_mock_push_traffic(self._handle, seq, ts_us, int(clock), ctypes.byref(c))
+
+    def push_pad_axes(self, seq: int, ts_us: int, event: PadAxisEvent):
+        _native.lib.medius_mock_push_pad_axes(self._handle, seq, ts_us, pad_axis_event_to_c(event))
+
+    def push_pad_motion(self, seq: int, ts_us: int, event: PadMotionEvent):
+        _native.lib.medius_mock_push_pad_motion(
+            self._handle, seq, ts_us, pad_motion_event_to_c(event)
+        )
+
+    def push_pad_touch(self, seq: int, ts_us: int, event: PadTouchEvent):
+        _native.lib.medius_mock_push_pad_touch(
+            self._handle, seq, ts_us, pad_touch_event_to_c(event)
+        )
+
+    def push_pad_output(self, seq: int, ts_us: int, event: PadOutputEvent):
+        _native.lib.medius_mock_push_pad_output(
+            self._handle, seq, ts_us, pad_output_event_to_c(event)
+        )
 
     def recorded(self) -> int:
         return int(_native.lib.medius_mock_recorded(self._handle))

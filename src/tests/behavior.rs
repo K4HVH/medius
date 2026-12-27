@@ -96,7 +96,7 @@ fn handshake_refuses_a_v3_4_0_box() {
     assert!(matches!(err, Error::BadProtoVer { got: 7 }), "got {err:?}");
     assert_eq!(
         err.to_string(),
-        "unsupported protocol version 7 (expected 11)"
+        "unsupported protocol version 7 (expected 12)"
     );
 }
 

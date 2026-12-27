@@ -1,18 +1,22 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
+
+use parking_lot::Mutex;
 
 use crate::device::clip::{bind_packet_payload, bind_payload};
+use crate::error::{Error, Result};
 use crate::link::catch::FilterSet;
 use crate::protocol::FrameType;
 use crate::protocol::command::clip_set_payload;
 use crate::protocol::opcode::{
-    BTN_COUNT, CLIP_SET_AUTOLOCK, CLIP_SET_LOOP, CLIP_SET_RETAIN, CLIP_SET_RIDE, LOCK_CLS_AXIS,
-    LOCK_CLS_BTN, LOCK_CLS_MEDIA, LOCK_DIR_AGAINST, LOCK_DIR_BOTH, LOCK_DIR_NEG, LOCK_DIR_POS,
-    LOCK_DIR_WITH, LOCK_ID_ALL, LOCK_SCALE_BLOCK, LOCK_SCALE_PASS, MAX_BUTTONS,
+    BTN_COUNT, CLIP_SET_AUTOLOCK, CLIP_SET_LOOP, CLIP_SET_RETAIN, CLIP_SET_RIDE, CLIP_TRIG_MAX,
+    INJ_MOTION_FIRST_FINGER, LOCK_CLS_BTN, LOCK_CLS_MEDIA, LOCK_DIR_AGAINST, LOCK_DIR_BOTH,
+    LOCK_DIR_NEG, LOCK_DIR_POS, LOCK_DIR_WITH, LOCK_ID_ALL, LOCK_SCALE_PASS, MAX_BUTTONS,
 };
-use crate::types::lock::blanket_scope;
+use crate::types::lock::{blanket_scope, lock_ids};
 use crate::types::{
-    Action, Class, ClipPacketTrigger, ClipSettings, ClipState, ClipStatus, ClipTrigger, Usage,
+    Action, Class, ClipPacketTrigger, ClipSettings, ClipSource, ClipState, ClipStatus, ClipTrigger,
+    Direction, Edge, LockTarget, Usage,
 };
 
 /// A lock the host holds, keyed by its wire fields so a reapply is exact and idempotent.
@@ -89,6 +93,7 @@ impl Slots {
 /// What [`DesiredState::apply_lock`] overwrote, to restore when the frame was never sent.
 #[derive(Debug)]
 pub(crate) struct LockUndo {
+    pub(crate) unlock: bool,
     rows: Vec<((u8, u16), Option<Slots>)>,
     media_order: Vec<u16>,
 }
@@ -123,48 +128,26 @@ impl StoredRewrite {
     }
 }
 
-/// What [`DesiredState::apply_rewrite`]/[`remove_rewrite`](DesiredState::remove_rewrite) changed,
-/// to restore when the frame was never sent.
+/// What [`DesiredState::apply_rewrite`] changed, to restore when the frame was never sent.
 #[derive(Debug)]
 pub(crate) struct RewriteUndo {
     key: RewriteWireKey,
     prior: Option<(usize, StoredRewrite)>,
 }
 
-/// A held field transform in wire fields, so a reconnect re-sends it byte for byte. Session state,
-/// with the same lifecycle as locks and rewrites (§3.15).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoredTransform {
-    pub(crate) op: u8,
-    pub(crate) sclass: u8,
-    pub(crate) sid: u16,
-    pub(crate) dclass: u8,
-    pub(crate) did: u16,
-}
-
-/// The box's `(sclass, sid, dclass, did)` transform key; entries differing in any field are separate
-/// rows, and setting an existing key overwrites its op.
-pub(crate) type TransformWireKey = (u8, u16, u8, u16);
-
-impl StoredTransform {
-    pub(crate) fn key(&self) -> TransformWireKey {
-        (self.sclass, self.sid, self.dclass, self.did)
-    }
-}
-
-/// What [`DesiredState::apply_transform`]/[`remove_transform`](DesiredState::remove_transform)
-/// changed, to restore when the frame was never sent.
-#[derive(Debug)]
-pub(crate) struct TransformUndo {
-    key: TransformWireKey,
-    prior: Option<(usize, StoredTransform)>,
-}
+/// The box's transform key: the source's `(class, id)`, the destination's, and the level's sign.
+pub(crate) type TransformWireKey = ((u8, u16), (u8, u16), i8);
 
 /// PC-owned injection and subscription state, re-asserted after a reconnect so held usages and open
 /// catches survive a control-link blip.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct DesiredState {
     overrides: BTreeMap<(u8, u16), Override>, // never sits at None in the map
+    // Controller moves by motion id, each as `MOVE`'s payload without its flags. One that lets go never sits
+    // here.
+    moves: BTreeMap<u8, Vec<u8>>,
+    // `OUTPUT` payloads by `(class, id)`.
+    outputs: BTreeMap<(u8, u16), Vec<u8>>,
     // One entry per box lock-table row. A row with every slot at pass is dropped, so this is
     // exactly what a reconnect re-sends.
     locks: BTreeMap<(u8, u16), Slots>,
@@ -173,11 +156,51 @@ pub(crate) struct DesiredState {
     catch: FilterSet,
     // In the box's order, which breaks ties between equally specific rules by the earlier entry.
     rewrites: Vec<StoredRewrite>,
-    // In installation order, the order the box applies them in.
-    transforms: Vec<StoredTransform>,
+    // `TRANSFORM` payloads. The box adds up what several give one control, so their order is free.
+    transforms: BTreeMap<TransformWireKey, Vec<u8>>,
     // Cached from `RESP(CAPS)`; the handshake reads it, a reconnect re-reads it.
     declared_buttons: Option<u8>,
     clip: ClipHeld,
+    // Frames that let something go and are yet to be sent. The box may still hold what they name.
+    let_gos: VecDeque<(FrameType, Vec<u8>)>,
+}
+
+// Sends what was let go, oldest first, and keeps what the link couldn't take. Under the caller's
+// `catch_lock`, ahead of anything set since.
+pub(crate) fn send_let_gos(
+    desired: &Mutex<DesiredState>,
+    send: impl Fn(FrameType, &[u8]) -> Result<()>,
+) -> Result<()> {
+    loop {
+        let Some((ty, payload)) = desired.lock().let_gos.front().cloned() else {
+            return Ok(());
+        };
+        let sent = send(ty, &payload);
+        if let Err(Error::Io(_)) = sent {
+            return sent;
+        }
+        desired.lock().let_gos.pop_front();
+        sent?;
+    }
+}
+
+// Undoes a write to `map`. A key the write removed stays removed.
+// Zeros let go of a stick, trigger, gyro or accelerometer. A finger's are a position, the top left corner.
+pub(crate) fn move_lets_go(fields: &[u8]) -> bool {
+    fields[0] < INJ_MOTION_FIRST_FINGER && fields[1..].iter().all(|&b| b == 0)
+}
+
+fn restore_kept<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, prior: Option<V>) {
+    if let Entry::Occupied(mut held) = map.entry(key) {
+        match prior {
+            Some(prior) => {
+                held.insert(prior);
+            }
+            None => {
+                held.remove();
+            }
+        }
+    }
 }
 
 // A loaded ring, settings off their defaults, and both trigger kinds.
@@ -192,9 +215,10 @@ struct ClipHeld {
     ring_gen: u64,
     // The box dropped the loaded clip; the next append or clear resets it.
     lost: bool,
-    settings: [u8; 4], // by CLIP_SET id; every default is 0
-    triggers: BTreeMap<ClipTriggerKey, ClipTrigger>,
-    // In the box's order, which breaks ties between equally specific triggers by the earlier one.
+    settings: [u16; 4], // by CLIP_SET id; every default is 0
+    // Both in the box's order: it runs what one report fires in that order, and the earlier of two equally
+    // specific packet triggers wins.
+    triggers: Vec<ClipTrigger>,
     packet_triggers: Vec<ClipPacketTrigger>,
 }
 
@@ -204,12 +228,16 @@ fn ring_holds(status: &ClipStatus) -> bool {
     status.total != 0 || status.state != ClipState::Idle
 }
 
-// The (class, id, edge) key the box holds an input trigger under.
-pub(crate) type ClipTriggerKey = (u8, u16, u8);
+// The (class, id, edge, level's sign) key the box holds a trigger under.
+pub(crate) type ClipTriggerKey = (u8, u16, u8, i8);
 
-pub(crate) fn clip_trigger_key(t: &ClipTrigger) -> ClipTriggerKey {
-    let (class, id) = t.on.class_id();
-    (class, id, t.edge.as_u8())
+pub(crate) fn clip_trigger_key(on: ClipSource, edge: Edge, level: i32) -> ClipTriggerKey {
+    let (class, id) = on.class_id();
+    (class, id, edge.as_u8(), level.signum() as i8)
+}
+
+fn held_key(t: &ClipTrigger) -> ClipTriggerKey {
+    clip_trigger_key(t.on, t.edge, t.level)
 }
 
 // The (class, id, dir, match, mask) key the box holds a packet trigger under.
@@ -260,23 +288,32 @@ impl DesiredState {
         self.clip.lost
     }
 
-    pub(crate) fn clip_setting(&mut self, id: u8, value: u8) {
+    pub(crate) fn clip_setting(&mut self, id: u8, value: u16) {
         if let Some(s) = self.clip.settings.get_mut(id as usize) {
             *s = value;
         }
     }
 
+    // As the box holds them: an overwrite keeps its place, and a new one past the table is dropped.
     pub(crate) fn clip_bind(&mut self, trigger: ClipTrigger) {
-        self.clip
-            .triggers
-            .insert(clip_trigger_key(&trigger), trigger);
+        let key = held_key(&trigger);
+        let triggers = &mut self.clip.triggers;
+        match triggers.iter().position(|t| held_key(t) == key) {
+            Some(i) => triggers[i] = trigger,
+            None if triggers.len() < CLIP_TRIG_MAX => triggers.push(trigger),
+            None => {}
+        }
     }
 
-    pub(crate) fn clip_unbind(&mut self, key: &ClipTriggerKey) {
-        self.clip.triggers.remove(key);
+    // A key with no sign drops both signs, as the box does.
+    pub(crate) fn clip_unbind(&mut self, (class, id, edge, side): ClipTriggerKey) {
+        self.clip.triggers.retain(|t| {
+            let (c, i, e, s) = held_key(t);
+            (c, i, e) != (class, id, edge) || (side != 0 && s != side)
+        });
     }
 
-    // An overwrite keeps its place, as the firmware's clip_ptrig_set does.
+    // An overwrite keeps its place, as it does on the box.
     pub(crate) fn clip_packet_bind(&mut self, trigger: &ClipPacketTrigger) {
         let key = clip_packet_key(trigger);
         match self
@@ -319,8 +356,8 @@ impl DesiredState {
         let triggers = self
             .clip
             .triggers
-            .values()
-            .map(|t| (FrameType::ClipTrigger, bind_payload(t).to_vec()));
+            .iter()
+            .map(|t| (FrameType::ClipTrigger, bind_payload(t)));
         let packets = self
             .clip
             .packet_triggers
@@ -335,12 +372,17 @@ impl DesiredState {
     }
 
     // Adopts what the box reports it holds, read back after a reconnect.
-    pub(crate) fn clip_adopt(&mut self, status: &ClipStatus, settings: &ClipSettings) {
-        let mut scalars = [0u8; 4];
+    pub(crate) fn clip_adopt(
+        &mut self,
+        status: &ClipStatus,
+        settings: &ClipSettings,
+        triggers: &[ClipTrigger],
+    ) {
+        let mut scalars = [0u16; 4];
         scalars[CLIP_SET_AUTOLOCK as usize] = blanket_scope(&settings.autolock);
-        scalars[CLIP_SET_LOOP as usize] = settings.loop_ as u8;
-        scalars[CLIP_SET_RETAIN as usize] = settings.retain as u8;
-        scalars[CLIP_SET_RIDE as usize] = settings.ride as u8;
+        scalars[CLIP_SET_LOOP as usize] = settings.loop_.into();
+        scalars[CLIP_SET_RETAIN as usize] = settings.retain.into();
+        scalars[CLIP_SET_RIDE as usize] = settings.ride.into();
         let loaded = ring_holds(status);
         self.clip = ClipHeld {
             loaded,
@@ -348,11 +390,7 @@ impl DesiredState {
             ring_gen: self.clip.ring_gen + 1,
             lost: self.clip.lost || (self.clip.ring && !loaded),
             settings: scalars,
-            triggers: settings
-                .triggers
-                .iter()
-                .map(|t| (clip_trigger_key(t), *t))
-                .collect(),
+            triggers: triggers.to_vec(),
             packet_triggers: settings
                 .packet_triggers
                 .iter()
@@ -374,21 +412,61 @@ impl DesiredState {
         }
     }
 
+    /// Records a controller move for replay, returning what it overwrote. `fields` is `MOVE`'s payload
+    /// without its flags.
+    pub(crate) fn apply_move(&mut self, fields: Vec<u8>) -> Option<Vec<u8>> {
+        let motion = fields[0];
+        if move_lets_go(&fields) {
+            self.moves.remove(&motion)
+        } else {
+            self.moves.insert(motion, fields)
+        }
+    }
+
+    /// Restores what an `apply_move` overwrote, for a frame never sent. A control the frame handed back
+    /// stays handed back, so a reconnect doesn't move it again.
+    pub(crate) fn restore_move(&mut self, motion: u8, prior: Option<Vec<u8>>) {
+        restore_kept(&mut self.moves, motion, prior);
+    }
+
+    /// Every controller move in force, for the reconnect reapply.
+    pub(crate) fn held_moves(&self) -> Vec<Vec<u8>> {
+        self.moves.values().cloned().collect()
+    }
+
+    /// Records an output for replay, returning what it overwrote. `payload` is `OUTPUT`'s, or `None` for
+    /// a release.
+    pub(crate) fn apply_output(
+        &mut self,
+        key: (u8, u16),
+        payload: Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        match payload {
+            Some(payload) => self.outputs.insert(key, payload),
+            None => self.outputs.remove(&key),
+        }
+    }
+
+    /// Restores what an `apply_output` overwrote, for a frame never sent. A release stands.
+    pub(crate) fn restore_output(&mut self, key: (u8, u16), prior: Option<Vec<u8>>) {
+        restore_kept(&mut self.outputs, key, prior);
+    }
+
+    /// Every output in force, for the reconnect reapply.
+    pub(crate) fn held_outputs(&self) -> Vec<Vec<u8>> {
+        self.outputs.values().cloned().collect()
+    }
+
     // Tracks a scale as the box's table holds it. A momentary usage carries one bit, so the box
     // stores block or pass. Stored raw, a scale above full pass would stay here as a lock the box
     // released. A button blanket is one unexpanded row, expanded onto the declared count at
     // reassert (see `held_locks`). Writing one button while the blanket is held expands the blanket
-    // first, so the replay doesn't undo a later single-button release.
+    // first, so the replay doesn't undo a later single-button release. A controller or keyboard light blanket
+    // is expanded at once, as its ids don't depend on the device.
     pub(crate) fn apply_lock(&mut self, key: LockKey, scale: i16) -> LockUndo {
         let (class, id, dir) = key;
-        let scale = if class == LOCK_CLS_AXIS {
-            scale
-        } else if scale < LOCK_SCALE_PASS {
-            LOCK_SCALE_BLOCK
-        } else {
-            LOCK_SCALE_PASS
-        };
         let mut undo = LockUndo {
+            unlock: true,
             rows: Vec::new(),
             media_order: self.media_order.clone(),
         };
@@ -398,17 +476,31 @@ impl DesiredState {
             // to the count CAPS reports.
             self.clear_button_rows(&mut undo);
             self.write_lock_row(class, id, dir, scale, &mut undo);
-        } else if class == LOCK_CLS_BTN && self.locks.contains_key(&(LOCK_CLS_BTN, LOCK_ID_ALL)) {
+            return undo;
+        }
+        if class == LOCK_CLS_BTN && self.locks.contains_key(&(LOCK_CLS_BTN, LOCK_ID_ALL)) {
             self.burst_button_blanket(&mut undo);
-            self.write_lock_row(class, id, dir, scale, &mut undo);
-        } else {
+        }
+        for id in lock_ids(class, id) {
             self.write_lock_row(class, id, dir, scale, &mut undo);
         }
         undo
     }
 
     // Drops a row with every slot at pass; tracks the media slot order.
+    // Writes nothing where the box wouldn't.
     fn write_lock_row(&mut self, class: u8, id: u16, dir: u8, scale: i16, undo: &mut LockUndo) {
+        let (Some(target), Some(direction)) = (
+            LockTarget::from_class_id(class, id),
+            Direction::from_u8(dir),
+        ) else {
+            return;
+        };
+        if !target.kind().takes(direction, scale) {
+            return;
+        }
+        let scale = target.kind().holds(scale);
+        undo.unlock &= scale == LOCK_SCALE_PASS;
         let key = (class, id);
         undo.rows.push((key, self.locks.get(&key).copied()));
         let row = self.locks.entry(key).or_default();
@@ -471,8 +563,12 @@ impl DesiredState {
 
     /// Restores what an `apply_lock` wrote, for a frame that never reached the transport. Undone
     /// newest first, so a step touching a row more than once (a blanket burst, then a single-button
-    /// write over it) rewinds to the exact starting row.
+    /// write over it) rewinds to the exact starting row. An unlock stands, so a reconnect doesn't
+    /// put the lock back.
     pub(crate) fn restore_lock(&mut self, undo: LockUndo) {
+        if undo.unlock {
+            return;
+        }
         for (key, row) in undo.rows.into_iter().rev() {
             match row {
                 Some(row) => self.locks.insert(key, row),
@@ -501,18 +597,14 @@ impl DesiredState {
         RewriteUndo { key, prior }
     }
 
-    /// Records a rewrite-rule removal, returning the prior state for rollback.
-    pub(crate) fn remove_rewrite(&mut self, key: RewriteWireKey) -> RewriteUndo {
-        let prior = self
-            .rewrites
-            .iter()
-            .position(|r| r.key() == key)
-            .map(|i| (i, self.rewrites.remove(i)));
-        RewriteUndo { key, prior }
+    /// Records a rewrite-rule removal. It stands even if its frame is never sent, so a reconnect
+    /// doesn't put the rule back.
+    pub(crate) fn remove_rewrite(&mut self, key: RewriteWireKey) {
+        self.rewrites.retain(|r| r.key() != key);
     }
 
-    /// Restores what an `apply_rewrite`/`remove_rewrite` changed, for a frame never sent:
-    /// the rule returns to its place, or leaves if it had none.
+    /// Restores what an `apply_rewrite` changed, for a frame never sent: the rule returns to its
+    /// place, or leaves if it had none.
     pub(crate) fn restore_rewrite(&mut self, undo: RewriteUndo) {
         self.rewrites.retain(|r| r.key() != undo.key);
         if let Some((i, rule)) = undo.prior {
@@ -551,51 +643,26 @@ impl DesiredState {
             .sum()
     }
 
-    /// Records a field transform (add or overwrite) for replay, returning the prior state for
-    /// rollback if the frame was never sent (as [`apply_rewrite`]). An overwrite keeps the entry's
-    /// position, as the box does.
-    pub(crate) fn apply_transform(&mut self, entry: StoredTransform) -> TransformUndo {
-        let key = entry.key();
-        match self.transforms.iter().position(|e| e.key() == key) {
-            Some(i) => {
-                let prior = core::mem::replace(&mut self.transforms[i], entry);
-                TransformUndo {
-                    key,
-                    prior: Some((i, prior)),
-                }
-            }
-            None => {
-                self.transforms.push(entry);
-                TransformUndo { key, prior: None }
-            }
-        }
+    /// Records a transform (add or overwrite) for replay, returning what it overwrote. `payload` is
+    /// `TRANSFORM`'s.
+    pub(crate) fn apply_transform(
+        &mut self,
+        key: TransformWireKey,
+        payload: Vec<u8>,
+    ) -> Option<Vec<u8>> {
+        self.transforms.insert(key, payload)
     }
 
-    /// Records a transform removal, returning the prior state for rollback.
-    pub(crate) fn remove_transform(&mut self, key: TransformWireKey) -> TransformUndo {
-        match self.transforms.iter().position(|e| e.key() == key) {
-            Some(i) => TransformUndo {
-                key,
-                prior: Some((i, self.transforms.remove(i))),
-            },
-            None => TransformUndo { key, prior: None },
-        }
+    /// Records a transform removal, of both sides of 0 where the key has no sign. It stands even if its
+    /// frame is never sent, as a rule's does.
+    pub(crate) fn remove_transform(&mut self, (source, dest, side): TransformWireKey) {
+        self.transforms
+            .retain(|&(s, d, held), _| (s, d) != (source, dest) || (side != 0 && held != side));
     }
 
-    /// Restores what an `apply_transform`/`remove_transform` changed, for a frame never sent: the
-    /// entry returns to its position, or leaves if it had none.
-    pub(crate) fn restore_transform(&mut self, undo: TransformUndo) {
-        match undo.prior {
-            Some((i, entry)) => {
-                if let Some(cur) = self.transforms.iter().position(|e| e.key() == undo.key) {
-                    self.transforms[cur] = entry;
-                } else {
-                    let at = i.min(self.transforms.len());
-                    self.transforms.insert(at, entry);
-                }
-            }
-            None => self.transforms.retain(|e| e.key() != undo.key),
-        }
+    /// Restores what an `apply_transform` overwrote, for a frame never sent.
+    pub(crate) fn restore_transform(&mut self, key: TransformWireKey, prior: Option<Vec<u8>>) {
+        restore_kept(&mut self.transforms, key, prior);
     }
 
     /// Drops every held transform (the whole-table clear).
@@ -605,7 +672,7 @@ impl DesiredState {
 
     /// Whether this key is held, making a set an overwrite.
     pub(crate) fn holds_transform(&self, key: TransformWireKey) -> bool {
-        self.transforms.iter().any(|e| e.key() == key)
+        self.transforms.contains_key(&key)
     }
 
     /// Held transform count, against the box's ceiling.
@@ -613,15 +680,17 @@ impl DesiredState {
         self.transforms.len()
     }
 
-    /// Every held transform in installation order, for reconnect and keepalive re-asserts.
-    pub(crate) fn held_transforms(&self) -> Vec<StoredTransform> {
-        self.transforms.clone()
+    /// Every held transform, for reconnect and keepalive re-asserts.
+    pub(crate) fn held_transforms(&self) -> Vec<Vec<u8>> {
+        self.transforms.values().cloned().collect()
     }
 
     pub(crate) fn clear(&mut self) {
         // Link::catch_disconnect_all_locked tears catch down (drops the EventStream senders); the
         // firmware clears its catch table along with injection.
         self.overrides.clear();
+        self.moves.clear();
+        self.outputs.clear();
         self.locks.clear();
         self.media_order.clear();
         // `RESET` clears the box's rewrite table too (§3.14); keeping the copy would have the keepalive
@@ -630,6 +699,17 @@ impl DesiredState {
         // Likewise the transform table (§3.15).
         self.transforms.clear();
         self.clip = ClipHeld::default();
+        self.let_gos.clear();
+    }
+
+    pub(crate) fn let_go(&mut self, ty: FrameType, payload: &[u8]) {
+        if !self.let_gos.iter().any(|(t, p)| *t == ty && p == payload) {
+            self.let_gos.push_back((ty, payload.to_vec()));
+        }
+    }
+
+    pub(crate) fn owes_let_gos(&self) -> bool {
+        !self.let_gos.is_empty()
     }
 
     /// Catch table the box should hold (re-asserted on reconnect).
@@ -646,6 +726,8 @@ impl DesiredState {
     pub(crate) fn is_idle(&self) -> bool {
         self.catch.is_empty()
             && self.overrides.is_empty()
+            && self.moves.is_empty()
+            && self.outputs.is_empty()
             && self.locks.is_empty()
             && self.rewrites.is_empty()
             && self.transforms.is_empty()

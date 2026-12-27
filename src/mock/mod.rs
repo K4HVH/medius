@@ -1,5 +1,6 @@
 //! Scriptable fake box (feature = `mock`) for hardware-free testing.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -18,36 +19,44 @@ use crate::protocol::opcode::{
     RW_PATCH, RW_REPLACE, RW_REPLY_PATCH, RW_REPLY_REPLACE, RW_STALL,
 };
 use crate::protocol::opcode::{
-    CATCH_CLS_AXIS, CATCH_CLS_BTN, CATCH_CLS_KEY, CATCH_CLS_MEDIA, Q_TRANSFORMS, TF_F_FULL,
-    TF_OP_COUNT, TF_REMAP, TF_SWAP, TRANSFORM_MAX_ENTRIES,
+    CATCH_CLS_AXIS, CATCH_CLS_BTN, CATCH_CLS_KEY, CATCH_CLS_MEDIA, Q_CLIP_TRIGGERS, Q_TRANSFORMS,
+    TF_F_FULL, TRANSFORM_MAX_ENTRIES,
 };
 use crate::protocol::opcode::{
     CLIP_CFG_F_FINALIZED, CLIP_CFG_F_LOOP, CLIP_CFG_F_RETAIN, CLIP_CFG_F_RIDE, CLIP_COND_ANY_CLASS,
     CLIP_COND_ANY_ID, CLIP_OP_CLEAR, CLIP_OP_TOGGLE, CLIP_PKT_MATCH_POOL, CLIP_PKT_TRIG_HDR,
-    CLIP_PKT_TRIG_MAX, CLIP_TRIG_F_CONSUME, CLIP_TRIG_F_PRESENT, CLIP_TRIG_F_RUN, CLIP_TRIG_MAX,
-    PKT_MATCH_MAX,
+    CLIP_PKT_TRIG_MAX, CLIP_TRIG_ENTRY, CLIP_TRIG_F_CONSUME, CLIP_TRIG_F_PRESENT, CLIP_TRIG_F_RUN,
+    CLIP_TRIG_MAX, PKT_MATCH_MAX,
 };
 use crate::protocol::opcode::{
     CLK_RATE_NONE, PATCH_APPLY, PATCH_CLEAR, PATCH_MAX_ENTRIES, Q_PATCH_ENTRY, Q_PATCHES,
     Q_REWRITE, Q_REWRITE_ENTRY, REWRITE_MATCH_MAX, REWRITE_MAX_ENTRIES, REWRITE_PAYLOAD_POOL,
     XFER_LAST, XFER_REQ_HDR, XFER_RESP_HDR,
 };
+use crate::protocol::opcode::{
+    CLS_KEY_LIGHT, CLS_PAD_AXIS, CLS_PAD_BTN, CLS_PAD_MOTION, CLS_PAD_OUT, CLS_PAD_TOUCH,
+    PAD_MOTOR_MS_HELD, RESP_STATS_LEN,
+};
 use crate::protocol::{DecodedFrame, FrameType, encode};
 use crate::types::{PatchSection, TransferOutcome, TransferStage, TransferStatus, UpdateStatus};
 use sha2::{Digest, Sha256};
 
 use crate::transport::mock::MockTransport;
-use crate::types::lock::blanket_scope;
+use crate::types::lock::{blanket_scope, lock_ids};
+use crate::types::transform::default_amount;
 use crate::types::{
-    Axis, Bearing, BearingMode, Caps, CatchClass, CatchState, Class, ClipAction, ClipPacketTrigger,
-    ClipSettings, ClipState, ClipStatus, ClockDomain, DeviceInfo, DeviceKind, Direction, EmitPace,
-    Health, ImperfectStatus, KbdCaps, LockEntry, LockScope, LockTarget, Locks, LogLevel, MouseCaps,
-    Rate, RebootTarget, RenderMode, Stats, TrafficClass, Usage, Version,
+    Axis, Bearing, BearingMode, Caps, CatchClass, CatchEntry, CatchFilter, CatchState, Class,
+    ClipAction, ClipPacketTrigger, ClipSettings, ClipState, ClipStatus, ClipTrigger, ClockDomain,
+    ClockEstimate, DeviceInfo, DeviceKind, Direction, EmitPace, Health, ImperfectStatus, KbdCaps,
+    KeyLight, LockEntry, LockScope, LockTarget, Locks, LogLevel, MouseCaps, PadAxis, PadAxisEvent,
+    PadButton, PadCaps, PadMotionEvent, PadOutputEvent, PadOutputValue, PadTouch, PadTouchEvent,
+    Rate, RebootTarget, RenderMode, Rgb, Stats, Touch, TrafficClass, Transform, TransformOp, Usage,
+    Version,
 };
 
 #[derive(Debug)]
 struct State {
-    // One session per chip, indexed by the target byte, as ctrl_update.c keeps them.
+    // One session per chip, indexed by the target byte.
     update: [MockUpdate; 2],
     update_data_seq: u8,
     replied: Vec<Vec<u8>>,
@@ -60,7 +69,11 @@ struct State {
     // The table the LOCK frames build, and a pinned reply overriding it when a test scripts one.
     table: LockTable,
     locks: Option<Locks>,
-    catch: CatchState,
+    // Likewise the table the CATCH frames build, and its pinned reply.
+    subscribed: Vec<CatchFilter>,
+    subscribed_full: bool,
+    catch: Option<CatchState>,
+    native: Native,
     imperfect: ImperfectStatus,
     move_ride_ms: u16,
     bearing: Bearing,
@@ -80,6 +93,8 @@ struct State {
     // script and a CLIP_TRIGGER frame write.
     clip_settings: ClipSettings,
     packet_triggers: PacketTriggers,
+    // The triggers on controls and bus events, which a script and CLIP_TRIGGER frames both write.
+    clip_triggers: Vec<ClipTrigger>,
     // The rewrite table the REWRITE frames build, modelled the way the box holds it (keyed rows, a
     // monotonic gen, a full flag) so the mock replies RESP(REWRITE)/RESP(REWRITE_ENTRY) like a box.
     rewrites: Vec<MockRewrite>,
@@ -91,8 +106,8 @@ struct State {
     patch_presented: Vec<MockPatch>,
     patch_refused: bool,
     patch_full: bool,
-    // The field-transform table the TRANSFORM frames build, modelled the way the box holds it
-    // (keyed rows in installation order, a full flag).
+    // The transform table the TRANSFORM frames build, modelled the way the box holds it (keyed rows, a
+    // full flag).
     transforms: Vec<MockTransform>,
     transform_full: bool,
     transfer_reply: TransferOutcome,
@@ -104,7 +119,7 @@ struct State {
     firmware_pending: u32,
     // Whether a frame has arrived since the device chip booted: the first one gets a hello first.
     pc_seen: bool,
-    // session_ctr.h: a command other than a QUERY since the session counter last counted.
+    // Whether a command other than a QUERY has arrived since the session counter last counted.
     session_dirty: bool,
     // Whether a clone is up: a device is attached and cloned.
     clone_up: bool,
@@ -118,6 +133,15 @@ struct State {
     link_lost_before_clip_query: bool,
     // Frames the box sends unprompted, drained into the next reply or pushed by `MockBox::restart`.
     unsolicited: Vec<u8>,
+}
+
+// What each push last said the real device holds or the PC set: a new catch entry starts from it.
+#[derive(Debug, Default)]
+struct Native {
+    usages: HashMap<Class, Vec<Usage>>,
+    axes: Option<PadAxisEvent>,
+    touch: BTreeMap<u16, PadTouchEvent>,
+    outputs: BTreeMap<u16, PadOutputEvent>,
 }
 
 // One rewrite-table row the mock holds, in wire fields plus a live hit counter.
@@ -162,13 +186,13 @@ struct MockPacketTrigger {
     live: bool,
 }
 
-// pkt_head_eq in the firmware's pkt_match.h: the first `n` match bytes against the head, under the mask.
+// The first `n` match bytes against the head, under the mask.
 fn pkt_head_eq(match_bytes: &[u8], mask: &[u8], n: usize, head: &[u8]) -> bool {
     head.len() >= n && (0..n).all(|j| head[j] & mask[j] == match_bytes[j])
 }
 
 impl MockPacketTrigger {
-    // pkt_match_score: how specific this trigger is for a packet, `None` when it is no candidate.
+    // How specific this trigger is for a packet, `None` when it is no candidate.
     fn score(&self, class: u8, id: u16, dir: u8, head: &[u8]) -> Option<u32> {
         let id_rank = match (self.class == class, self.id) {
             (true, i) if i == id => 2,
@@ -186,7 +210,7 @@ impl MockPacketTrigger {
     }
 }
 
-// The clip trigger set's packet triggers, modelled on the firmware's clip_ptrig.h.
+// The clip trigger set's packet triggers, modelled on the box's.
 #[derive(Debug, Default)]
 struct PacketTriggers {
     rows: Vec<MockPacketTrigger>,
@@ -197,7 +221,7 @@ impl PacketTriggers {
         self.rows.iter().map(|r| r.match_bytes.len()).sum()
     }
 
-    // clip_ptrig_set: add, overwrite or remove one trigger, or refuse the frame whole. Returns the
+    // Add, overwrite or remove one trigger, or refuse the frame whole. Returns the
     // index of the trigger it set or removed.
     #[allow(clippy::too_many_arguments)]
     fn set(
@@ -289,12 +313,12 @@ impl PacketTriggers {
         Some(self.rows.len() - 1)
     }
 
-    // clip_ptrig_drop_consuming: the opt-in went off, and consuming a packet is dropping traffic.
+    // The opt-in went off, and consuming a packet is dropping traffic.
     fn drop_consuming(&mut self) {
         self.rows.retain(|r| r.flags & CLIP_TRIG_F_CONSUME == 0);
     }
 
-    // clip_ptrig_packet: every RUN trigger on this exact address updates its run, top-ranked or not;
+    // Every RUN trigger on this exact address updates its run, top-ranked or not;
     // the top-ranked trigger is charged a hit.
     fn packet(&mut self, class: u8, id: u16, dir: u8, head: &[u8]) -> (Option<u8>, bool) {
         let mut top: Option<(usize, u32)> = None;
@@ -333,17 +357,10 @@ impl PacketTriggers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MockTransform {
     op: u8,
-    sclass: u8,
-    sid: u16,
-    dclass: u8,
-    did: u16,
-}
-
-impl MockTransform {
-    // The (sclass, sid, dclass, did) key two rows collide on.
-    fn key(&self) -> (u8, u16, u8, u16) {
-        (self.sclass, self.sid, self.dclass, self.did)
-    }
+    source: (u8, u16),
+    dest: (u8, u16),
+    level: i32,
+    amount: i32,
 }
 
 // One stored descriptor patch the mock holds.
@@ -377,7 +394,13 @@ impl Default for State {
                 name: String::new(),
             },
             health: Health::from_flags(0),
-            device_info: DeviceInfo::default(),
+            // An identity of zeros is a box with nothing cloned.
+            device_info: DeviceInfo {
+                vid: 0x1209,
+                pid: 0x0001,
+                kind: DeviceKind::Mouse,
+                ..DeviceInfo::default()
+            },
             // A five-button mouse, so the lock table's button cap agrees with `RESP(CAPS)`; a test
             // wanting more buttons or AC Pan sets the caps it needs.
             caps: Caps {
@@ -393,17 +416,13 @@ impl Default for State {
                 ..Caps::default()
             },
             rate: Rate::from_payload(&[4, 0, 0, 0, 0, 0]).unwrap(),
-            stats: Stats::from_payload(&[
-                5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0,
-            ])
-            .unwrap(),
+            stats: Stats::from_payload(&[0; RESP_STATS_LEN]).unwrap(),
             table: LockTable::default(),
             locks: None,
-            catch: CatchState::from_payload(&[
-                7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0,
-            ])
-            .unwrap(),
+            subscribed: Vec::new(),
+            subscribed_full: false,
+            catch: None,
+            native: Native::default(),
             imperfect: ImperfectStatus::default(),
             move_ride_ms: 0,
             bearing: Bearing::default(),
@@ -419,6 +438,7 @@ impl Default for State {
             clip: ClipStatus::default(),
             clip_settings: ClipSettings::default(),
             packet_triggers: PacketTriggers::default(),
+            clip_triggers: Vec::new(),
             rewrites: Vec::new(),
             rewrite_gen: 0,
             rewrite_full: false,
@@ -455,22 +475,22 @@ impl Default for State {
 }
 
 // The box's lock table, modelled as the firmware holds it, so `RESP(LOCKS)` replies as a box does.
-const LOCK_TGT_BTN_BASE: usize = 4; // CTRL_LOCK_TGT_BTN_BASE: 4 axes (X, Y, wheel, pan) precede the buttons
+const LOCK_TGT_BTN_BASE: usize = 4; // 4 axes (X, Y, wheel, pan) precede the buttons
 const LOCK_TGT_COUNT: usize = LOCK_TGT_BTN_BASE + MAX_BUTTONS as usize; // 4 axes + 16 buttons
 const LOCK_SLOT_WITH: usize = 2;
 const SLOT_DIRS: [u8; 4] = [LOCK_DIR_POS, LOCK_DIR_NEG, LOCK_DIR_WITH, LOCK_DIR_AGAINST];
-// CTRL_RESP_LOCKS_MAXN and INPUT_MEDIA_MAX: past either the box drops entries with no signal.
+// Past either of these the box drops entries with no signal.
 const RESP_LOCKS_MAXN: usize = 85;
 const MEDIA_LOCK_MAX: usize = 8;
-// The rest of ctrl_proto.h's reply bounds.
-const NAME_MAX: usize = 32; // CTRL_NAME_MAX
-const DEVICE_INFO_PRODUCT_MAX: usize = 127; // CTRL_DEVICE_INFO_PRODUCT_MAX
-const CATCH_MAXN: usize = 32; // CTRL_CATCH_MAXN
-const USAGE_EVENT_MAX: usize = 40; // CTRL_USAGE_EVENT_MAX
-const CLIP_HELD_MAX: usize = USAGE_EVENT_MAX; // CTRL_CLIP_HELD_MAX, defined as CTRL_USAGE_EVENT_MAX
-const TRAFFIC_DATA_MAX: usize = 180; // CTRL_TRAFFIC_DATA_MAX
+// The box's other reply bounds.
+const NAME_MAX: usize = 32;
+const DEVICE_INFO_PRODUCT_MAX: usize = 127;
+const CATCH_MAXN: usize = 32;
+const USAGE_EVENT_MAX: usize = 40;
+const CLIP_HELD_MAX: usize = USAGE_EVENT_MAX;
+const TRAFFIC_DATA_MAX: usize = 180;
 const XFER_CHUNK: usize = 448;
-const PATCH_POOL: usize = 1024; // PATCH_POOL, the bytes every stored patch shares
+const PATCH_POOL: usize = 1024; // the bytes every stored patch shares
 // How long a booted device chip takes to clone the attached device again.
 const BOOT_CLONE_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 // The main loop's longest tick: an opt-in toggle re-presents the clone up to this long after the
@@ -483,8 +503,11 @@ pub(crate) struct LockTable {
     key_blanket: u8,
     key_press: [bool; 256],
     key_release: [bool; 256],
-    media: [u16; MEDIA_LOCK_MAX], // 0 = free slot, as the firmware's list holds it
-    media_blanket: bool,
+    media: [[u16; MEDIA_LOCK_MAX]; 2], // press, release; 0 = free slot, as the firmware's lists hold it
+    media_blanket: u8,
+    // The controller's controls and the keyboard's lights by wire (class, id); one with every slot at pass
+    // has no row.
+    rows: BTreeMap<(u8, u16), [i16; 4]>,
 }
 
 impl Default for LockTable {
@@ -494,8 +517,9 @@ impl Default for LockTable {
             key_blanket: 0,
             key_press: [false; 256],
             key_release: [false; 256],
-            media: [0; MEDIA_LOCK_MAX],
-            media_blanket: false,
+            media: [[0; MEDIA_LOCK_MAX]; 2],
+            media_blanket: 0,
+            rows: Default::default(),
         }
     }
 }
@@ -508,6 +532,27 @@ fn slot_mask(dir: u8) -> u8 {
         LOCK_DIR_WITH => 0x04,
         LOCK_DIR_AGAINST => 0x08,
         _ => 0,
+    }
+}
+
+fn edge_scales(press: bool, release: bool) -> [i16; 4] {
+    let held = |on| {
+        if on {
+            LOCK_SCALE_BLOCK
+        } else {
+            LOCK_SCALE_PASS
+        }
+    };
+    [held(press), held(release), LOCK_SCALE_PASS, LOCK_SCALE_PASS]
+}
+
+// A blanket carries the two edge slots only; a relative direction names neither and changes nothing.
+fn set_edges(blanket: &mut u8, dir: u8, on: bool) {
+    let m = slot_mask(dir) & 0x03;
+    if on {
+        *blanket |= m;
+    } else {
+        *blanket &= !m;
     }
 }
 
@@ -541,11 +586,10 @@ impl LockTable {
         }
     }
 
-    // A button blanket writes `n_buttons` rows and a higher id is dropped, as the firmware caps at
-    // `nbtn`.
+    // A button blanket writes `n_buttons` rows and the box drops a higher id.
     pub(crate) fn apply(&mut self, class: u8, id: u16, dir: u8, scale: i16, n_buttons: u8) {
         // One bit has nothing to reverse, so the box writes nothing for a negative on a momentary
-        // class (usbdev_set_lock).
+        // class.
         if scale < 0 && class != LOCK_CLS_AXIS {
             return;
         }
@@ -570,49 +614,78 @@ impl LockTable {
                     self.set_mouse(LOCK_TGT_BTN_BASE + id as usize, dir, scale);
                 }
             }
+            LOCK_CLS_KEY if id == LOCK_ID_ALL => set_edges(&mut self.key_blanket, dir, on),
             LOCK_CLS_KEY => {
-                if id == LOCK_ID_ALL {
-                    // The blanket carries the two edge slots only; a relative direction names
-                    // neither and is dropped.
-                    let m = slot_mask(dir) & 0x03;
-                    if m == 0 {
-                        return;
-                    }
-                    if on {
-                        self.key_blanket |= m;
-                    } else {
-                        self.key_blanket &= !m;
-                    }
-                } else {
-                    let u = (id & 0xFF) as usize;
-                    if u < 0x04 {
-                        return;
-                    }
-                    if dir == LOCK_DIR_BOTH || dir == LOCK_DIR_POS {
-                        self.key_press[u] = on;
-                    }
-                    if dir == LOCK_DIR_BOTH || dir == LOCK_DIR_NEG {
-                        self.key_release[u] = on;
-                    }
+                if !(0x04..=0xFF).contains(&id) {
+                    return;
+                }
+                let edges = slot_mask(dir);
+                if edges & 0x01 != 0 {
+                    self.key_press[usize::from(id)] = on;
+                }
+                if edges & 0x02 != 0 {
+                    self.key_release[usize::from(id)] = on;
                 }
             }
-            LOCK_CLS_MEDIA => {
-                // A media usage is suppressed whole; the direction byte is ignored.
-                if id == LOCK_ID_ALL {
-                    self.media_blanket = on;
-                } else if id != 0 {
+            LOCK_CLS_MEDIA if id == LOCK_ID_ALL => set_edges(&mut self.media_blanket, dir, on),
+            LOCK_CLS_MEDIA if id != 0 => {
+                for (edge, list) in self.media.iter_mut().enumerate() {
+                    if slot_mask(dir) & (1 << edge) == 0 {
+                        continue;
+                    }
                     if !on {
-                        for slot in self.media.iter_mut().filter(|s| **s == id) {
+                        for slot in list.iter_mut().filter(|s| **s == id) {
                             *slot = 0;
                         }
-                    } else if !self.media.contains(&id)
-                        && let Some(slot) = self.media.iter_mut().find(|s| **s == 0)
+                    } else if !list.contains(&id)
+                        && let Some(slot) = list.iter_mut().find(|s| **s == 0)
                     {
                         *slot = id;
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    // A controller class or a keyboard's lights. A blanket skips the switches that don't take the frame, and
+    // a control the device lacks is a no-op.
+    fn apply_row(&mut self, class: u8, id: u16, dir: u8, scale: i16, caps: &Caps) {
+        let Some(direction) = Direction::from_u8(dir) else {
+            return;
+        };
+        for id in lock_ids(class, id).filter(|&id| declares(caps, class, id)) {
+            let Some(kind) = LockTarget::from_class_id(class, id)
+                .map(LockTarget::kind)
+                .filter(|k| k.takes(direction, scale))
+            else {
+                continue;
+            };
+            let v = kind.holds(scale);
+            let row = self.rows.entry((class, id)).or_insert([LOCK_SCALE_PASS; 4]);
+            if dir == LOCK_DIR_BOTH {
+                *row = [v, v, LOCK_SCALE_PASS, LOCK_SCALE_PASS];
+            } else {
+                row[usize::from(dir) - 1] = v;
+            }
+            if *row == [LOCK_SCALE_PASS; 4] {
+                self.rows.remove(&(class, id));
+            }
+        }
+    }
+
+    // As `reported`, for a controller: each stick's X and Y share the lower relative scale.
+    fn row_reported(&self, class: u8, id: u16, slot: usize, vector: bool) -> i16 {
+        let scale = |id| {
+            self.rows
+                .get(&(class, id))
+                .map_or(LOCK_SCALE_PASS, |r| r[slot])
+        };
+        let on_stick = class == CLS_PAD_AXIS && id < PadAxis::LeftTrigger.as_u16();
+        if vector && on_stick && slot >= LOCK_SLOT_WITH {
+            scale(id).min(scale(id ^ 1))
+        } else {
+            scale(id)
         }
     }
 
@@ -629,72 +702,85 @@ impl LockTable {
     pub(crate) fn pack(&self, mode: BearingMode) -> Locks {
         let vector = mode == BearingMode::Vector;
         let mut out: Vec<LockEntry> = Vec::new();
-        let mut push = |scope: LockScope, direction: u8, scale: i16| {
-            if out.len() < RESP_LOCKS_MAXN {
-                out.push(LockEntry {
-                    scope,
-                    direction: Direction::from_u8(direction).expect("slot direction"),
-                    scale,
-                });
+        // One entry at `Both` for a control the same both ways, else one a direction that doesn't pass.
+        let mut push = |scope: LockScope, scales: [i16; 4]| {
+            let both = matches!(scales, [p, n, LOCK_SCALE_PASS, LOCK_SCALE_PASS] if p == n);
+            let dirs: &[u8] = if both { &[LOCK_DIR_BOTH] } else { &SLOT_DIRS };
+            for (&dir, scale) in dirs.iter().zip(scales) {
+                if scale != LOCK_SCALE_PASS && out.len() < RESP_LOCKS_MAXN {
+                    out.push(LockEntry {
+                        scope,
+                        direction: Direction::from_u8(dir).expect("slot direction"),
+                        scale,
+                    });
+                }
             }
         };
         for t in 0..LOCK_TGT_COUNT {
-            for (slot, &dir) in SLOT_DIRS.iter().enumerate() {
-                let scale = self.reported(t, slot, vector);
-                if scale == LOCK_SCALE_PASS {
-                    continue;
-                }
-                let target = if t < LOCK_TGT_BTN_BASE {
-                    LockTarget::Axis(match t {
-                        0 => Axis::X,
-                        1 => Axis::Y,
-                        2 => Axis::Wheel,
-                        _ => Axis::Pan,
-                    })
-                } else {
-                    LockTarget::Usage(Usage::new(Class::Button, (t - LOCK_TGT_BTN_BASE) as u16))
-                };
-                push(LockScope::Target(target), dir, scale);
-            }
-        }
-        for (bit, dir) in [(0x01, LOCK_DIR_POS), (0x02, LOCK_DIR_NEG)] {
-            if self.key_blanket & bit != 0 {
-                push(LockScope::Blanket(Class::Key), dir, LOCK_SCALE_BLOCK);
-            }
-        }
-        // Media (bounded at MEDIA_LOCK_MAX) before the unbounded granular keys, so keys cannot crowd
-        // media out at the entry cap. A media usage is suppressed whole, so it reports Both.
-        if self.media_blanket {
+            let target = if t < LOCK_TGT_BTN_BASE {
+                LockTarget::Axis(match t {
+                    0 => Axis::X,
+                    1 => Axis::Y,
+                    2 => Axis::Wheel,
+                    _ => Axis::Pan,
+                })
+            } else {
+                LockTarget::Usage(Usage::new(Class::Button, (t - LOCK_TGT_BTN_BASE) as u16))
+            };
             push(
-                LockScope::Blanket(Class::Media),
-                LOCK_DIR_BOTH,
-                LOCK_SCALE_BLOCK,
+                LockScope::Target(target),
+                std::array::from_fn(|slot| self.reported(t, slot, vector)),
             );
         }
-        for &id in self.media.iter().filter(|&&id| id != 0) {
+        for (class, blanket) in [
+            (Class::Key, self.key_blanket),
+            (Class::Media, self.media_blanket),
+        ] {
+            push(
+                LockScope::Blanket(class),
+                edge_scales(blanket & 1 != 0, blanket & 2 != 0),
+            );
+        }
+        let [press, release] = &self.media;
+        let release_only = release.iter().filter(|id| !press.contains(id));
+        for &id in press.iter().chain(release_only).filter(|&&id| id != 0) {
             push(
                 LockScope::Target(LockTarget::Usage(Usage::new(Class::Media, id))),
-                LOCK_DIR_BOTH,
-                LOCK_SCALE_BLOCK,
+                edge_scales(press.contains(&id), release.contains(&id)),
             );
         }
-        // Granular keys last, on what is left of the cap; past it they truncate with no signal, so
-        // nothing bounded follows them.
+        for class in [
+            CLS_KEY_LIGHT,
+            CLS_PAD_AXIS,
+            CLS_PAD_MOTION,
+            CLS_PAD_TOUCH,
+            CLS_PAD_OUT,
+            CLS_PAD_BTN,
+        ] {
+            for id in lock_ids(class, LOCK_ID_ALL) {
+                let target = LockTarget::from_class_id(class, id).expect("a named id");
+                push(
+                    LockScope::Target(target),
+                    std::array::from_fn(|slot| self.row_reported(class, id, slot, vector)),
+                );
+            }
+        }
+        // Granular keys last, on what is left of the cap; past it they truncate with no signal.
         for u in 0..256u16 {
-            let usage = LockScope::Target(LockTarget::Usage(Usage::new(Class::Key, u)));
-            if self.key_press[u as usize] {
-                push(usage, LOCK_DIR_POS, LOCK_SCALE_BLOCK);
-            }
-            if self.key_release[u as usize] {
-                push(usage, LOCK_DIR_NEG, LOCK_SCALE_BLOCK);
-            }
+            push(
+                LockScope::Target(LockTarget::Usage(Usage::new(Class::Key, u))),
+                edge_scales(
+                    self.key_press[usize::from(u)],
+                    self.key_release[usize::from(u)],
+                ),
+            );
         }
         Locks::from_entries(out)
     }
 }
 
 impl State {
-    // One UPDATE op as ctrl_update.c runs it: `(target, status, arg)` for the reply, `None` when
+    // One UPDATE op as the box runs it: `(target, status, arg)` for the reply, `None` when
     // the box owes none. ACTIVATE is box-wide and replied to as the device chip; the other ops name
     // their chip, and a target byte naming neither is ignored.
     fn update_op(&mut self, payload: &[u8]) -> Option<(u8, u8, u32)> {
@@ -732,14 +818,14 @@ impl State {
         if p.len() < 6 || !self.clone_up {
             return;
         }
-        let n_buttons = self.caps.mouse.n_buttons;
-        self.table.apply(
-            p[0],
-            u16::from_le_bytes([p[1], p[2]]),
-            p[3],
-            i16::from_le_bytes([p[4], p[5]]),
-            n_buttons,
-        );
+        let (class, id, dir) = (p[0], u16::from_le_bytes([p[1], p[2]]), p[3]);
+        let scale = i16::from_le_bytes([p[4], p[5]]);
+        if (CLS_PAD_BTN..=CLS_KEY_LIGHT).contains(&class) {
+            self.table.apply_row(class, id, dir, scale, &self.caps);
+        } else {
+            let n_buttons = self.caps.mouse.n_buttons;
+            self.table.apply(class, id, dir, scale, n_buttons);
+        }
     }
 
     // As the box: keyed add/overwrite/remove, a monotonic gen, a whole-table clear, and the caps that
@@ -812,7 +898,7 @@ impl State {
                 return;
             }
         }
-        // rewrite_tab_set checks the payload against the pool (less what an overwrite frees), then
+        // The box checks the payload against the pool (less what an overwrite frees), then
         // the entry count. Either refusal for room sets full.
         let used: usize = self
             .rewrites
@@ -873,22 +959,50 @@ impl State {
             );
             return;
         }
-        if p.len() < 6 {
+        if p.len() != CLIP_TRIG_ENTRY - 4 && p.len() != CLIP_TRIG_ENTRY {
             return;
         }
+        let set = p[5] & CLIP_TRIG_F_PRESENT != 0;
         let id = u16::from_le_bytes([p[1], p[2]]);
-        if class == CLIP_COND_ANY_CLASS
-            && id == CLIP_COND_ANY_ID
-            && p[3] == LOCK_DIR_BOTH
-            && p[5] & CLIP_TRIG_F_PRESENT == 0
-        {
-            self.clip_settings.triggers.clear();
+        if class == CLIP_COND_ANY_CLASS && id == CLIP_COND_ANY_ID && p[3] == LOCK_DIR_BOTH && !set {
+            self.clip_triggers.clear();
             self.packet_triggers.rows.clear();
+            return;
+        }
+        let mut row = p.to_vec();
+        row.resize(CLIP_TRIG_ENTRY, 0);
+        let Some(t) = ClipTrigger::from_row(&row).map(ClipTrigger::as_held) else {
+            return;
+        };
+        if !set {
+            // Without a level, both sides of 0 go.
+            self.clip_triggers.retain(|h| {
+                (h.on, h.edge) != (t.on, t.edge)
+                    || (t.level != 0 && h.level.signum() != t.level.signum())
+            });
+        } else if (p.len() == CLIP_TRIG_ENTRY) == t.on.has_level() {
+            self.set_clip_trigger(t);
+        }
+    }
+
+    fn set_clip_trigger(&mut self, t: ClipTrigger) {
+        let key = |t: &ClipTrigger| (t.on, t.edge, t.level.signum());
+        match self.clip_triggers.iter().position(|h| key(h) == key(&t)) {
+            Some(i) => self.clip_triggers[i] = t,
+            None if self.clip_triggers.len() < CLIP_TRIG_MAX => self.clip_triggers.push(t),
+            None => {}
+        }
+    }
+
+    fn script_clip_triggers(&mut self, triggers: Vec<ClipTrigger>) {
+        self.clip_triggers.clear();
+        for t in triggers {
+            self.set_clip_trigger(t.as_held());
         }
     }
 
     // RST_F_NVS wipes everything in NVS, back to `State::default`'s values, where a wiped box boots.
-    // The clip config is soft state and goes with the rest of it (clip_lifecycle_reset_locked).
+    // The clip config is soft state and goes with the rest of it.
     fn reset_persistent(&mut self) {
         self.version.name = String::new();
         // Only `allowed` is stored; the box re-derives over_capacity and clone_imperfect when it
@@ -945,10 +1059,11 @@ impl State {
     fn tear_down(&mut self) {
         self.count_release();
         self.release_session();
+        self.native = Native::default();
         self.clone_up = false;
     }
 
-    // session_released: one release counts once, and only after a command that could have set something.
+    // One release counts once, and only after a command that could have set something.
     fn count_release(&mut self) {
         if self.session_dirty {
             self.stats.session = self.stats.session.wrapping_add(1);
@@ -956,9 +1071,10 @@ impl State {
         self.session_dirty = false;
     }
 
-    // What stop_locked and usbdev_safety_clear release: the session, as a replug of the device.
+    // Releases the session, as the box does when the device is replugged.
     fn release_session(&mut self) {
         self.table = LockTable::default();
+        self.clear_catch();
         self.rewrites.clear();
         self.rewrite_gen = 0;
         self.rewrite_full = false;
@@ -966,6 +1082,153 @@ impl State {
         self.transform_full = false;
         self.clip = ClipStatus::default();
         self.clear_clip_config();
+    }
+
+    fn clear_catch(&mut self) {
+        self.subscribed.clear();
+        self.subscribed_full = false;
+    }
+
+    // One entry on or off, or the whole table off.
+    fn apply_catch_frame(&mut self, p: &[u8]) {
+        let &[class, lo, hi, dir, state, capture] = p else {
+            return;
+        };
+        let id = u16::from_le_bytes([lo, hi]);
+        let Some(filter) = CatchFilter::from_wire(class, id, dir, capture)
+            .filter(|f| !f.direction().is_relative())
+        else {
+            return;
+        };
+        let at = self.subscribed.iter().position(|f| f.same_address(filter));
+        match (at, state != 0) {
+            (_, false) if filter.class().is_none() => self.clear_catch(),
+            (Some(i), true) => self.subscribed[i] = filter,
+            (Some(i), false) => {
+                self.subscribed.remove(i);
+            }
+            (None, true) if self.subscribed.len() < CATCH_MAXN => {
+                self.subscribed.push(filter);
+                self.send_starts(filter);
+            }
+            (None, true) => self.subscribed_full = true,
+            (None, false) => {}
+        }
+    }
+
+    // Sends what stands now of each class a new entry covers and the clone has a control of.
+    fn send_starts(&mut self, new: CatchFilter) {
+        if !self.clone_up || !self.respond {
+            return;
+        }
+        let Caps {
+            mouse,
+            keyboard,
+            pad,
+            ..
+        } = self.caps;
+        let resolves = |class, id| {
+            self.subscribed
+                .iter()
+                .any(|f| f.matches(class, id, Direction::Both))
+        };
+        let usages = |class: Class| {
+            let held = self.native.usages.get(&class).into_iter().flatten();
+            let held: Vec<Usage> = held
+                .filter(|u| resolves(class.into(), u.id))
+                .copied()
+                .collect();
+            let p = usage_event_payload(0, ClockDomain::DeviceChip, class, Direction::Both, &held);
+            (FrameType::UsageEvent, p)
+        };
+        let mut out = Vec::new();
+        for (class, has) in [
+            (Class::Button, mouse.n_buttons > 0),
+            (Class::Key, keyboard.n_keys > 0),
+            (Class::Media, keyboard.has_consumer),
+            (Class::KeyLight, keyboard.lights != 0),
+            (Class::PadButton, pad.buttons != 0),
+            (Class::PadTouch, pad.touch != 0),
+        ] {
+            if has && new.matches_class_only(class.into()) {
+                out.push(usages(class));
+            }
+        }
+        let (ts_us, clock) = (0, ClockDomain::DeviceChip);
+        if pad.axes != 0 && new.matches_class_only(CatchClass::PadAxis) {
+            let at_rest = PadAxisEvent {
+                ts_us,
+                clock,
+                left_x: 0,
+                left_y: 0,
+                right_x: 0,
+                right_y: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+            };
+            let now = self.native.axes.unwrap_or(at_rest);
+            let e = PadAxisEvent {
+                ts_us,
+                clock,
+                ..now
+            };
+            out.push((FrameType::PadEvent, pad_axes_payload(&e)));
+        }
+        if new.matches_class_only(CatchClass::PadTouch) {
+            for &finger in PadTouch::ALL {
+                let id = finger.as_u16();
+                if !pad_has(&pad, CLS_PAD_TOUCH, id) || !resolves(CatchClass::PadTouch, id) {
+                    continue;
+                }
+                let (down, at) = self
+                    .native
+                    .touch
+                    .get(&id)
+                    .map_or((false, Touch::at(0, 0)), |t| (t.down, t.at));
+                let e = PadTouchEvent {
+                    ts_us,
+                    clock,
+                    finger,
+                    down,
+                    at,
+                };
+                out.push((FrameType::PadEvent, pad_touch_payload(&e)));
+            }
+        }
+        if new.matches_class_only(CatchClass::PadOutput) {
+            for (&id, set) in &self.native.outputs {
+                if resolves(CatchClass::PadOutput, id) {
+                    let e = PadOutputEvent {
+                        ts_us,
+                        clock,
+                        value: set.value,
+                    };
+                    out.push((FrameType::PadEvent, pad_output_payload(&e)));
+                }
+            }
+        }
+        for (ty, payload) in out {
+            self.unsolicited
+                .extend(encode(ty, 0, &payload).expect("event fits"));
+        }
+    }
+
+    fn catch_state(&self) -> CatchState {
+        self.catch.clone().unwrap_or_else(|| CatchState {
+            table_full: self.subscribed_full,
+            dropped: 0,
+            clock: ClockEstimate {
+                offset_us: 0,
+                rate_ppb: Some(0),
+                delay_us: 0,
+                age: None,
+            },
+            entries: self
+                .subscribed
+                .iter()
+                .map(|&filter| CatchEntry { filter, dropped: 0 })
+                .collect(),
+        })
     }
 
     fn patches_to_serve(&self) -> Vec<MockPatch> {
@@ -1005,6 +1268,7 @@ impl State {
     fn clear_clip_config(&mut self) {
         self.clip_settings = ClipSettings::default();
         self.packet_triggers.rows.clear();
+        self.clip_triggers.clear();
     }
 
     // Script the clip config.
@@ -1079,81 +1343,52 @@ impl State {
         out
     }
 
-    // Modelled on transform_tab_set (§3.15). A transform is faithful, so it runs whatever the opt-in.
+    // Modelled on the box's transform table. A transform is faithful, so it runs whatever the
+    // opt-in.
     fn apply_transform_frame(&mut self, p: &[u8]) {
-        if p.len() < 8 {
+        if p.len() != 8 && p.len() != 16 {
             return;
         }
-        let op = p[0];
-        let sclass = p[1];
-        let sid = u16::from_le_bytes([p[2], p[3]]);
-        let dclass = p[4];
-        let did = u16::from_le_bytes([p[5], p[6]]);
-        let state = p[7];
-        // The all-0xFF state-0 blanket clears the table.
-        if state == 0 && sclass == 0xFF && dclass == 0xFF && sid == 0xFFFF && did == 0xFFFF {
-            self.transforms.clear();
-            self.transform_full = false;
-            return;
-        }
-        let key = (sclass, sid, dclass, did);
-        let pos = self.transforms.iter().position(|t| t.key() == key);
-        if state == 0 {
-            if let Some(i) = pos {
-                self.transforms.remove(i);
+        let u16_at = |i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
+        let i32_at = |i: usize| {
+            p.get(i..i + 4)
+                .map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let mut t = MockTransform {
+            op: p[0],
+            source: (p[1], u16_at(2)),
+            dest: (p[4], u16_at(5)),
+            level: i32_at(8),
+            amount: i32_at(12),
+        };
+        if p[7] == 0 {
+            // The all-0xFF blanket clears the table.
+            if (t.source, t.dest) == ((0xFF, 0xFFFF), (0xFF, 0xFFFF)) {
+                self.transforms.clear();
                 self.transform_full = false;
+                return;
             }
+            let held = self.transforms.len();
+            self.transforms.retain(|h| {
+                (h.source, h.dest) != (t.source, t.dest)
+                    || (t.level != 0 && h.level.signum() != t.level.signum())
+            });
+            self.transform_full &= self.transforms.len() == held;
             return;
         }
-        // state 1: add or overwrite, after the same admissibility gauntlet the box runs.
-        if op >= TF_OP_COUNT  // `2` is the retired SCALE op, which a stale host still sends
-            || !transform_pair_ok(op, sclass, sid, dclass, did)
-            || !self.transform_field_present(sclass, sid)
-            || !self.transform_field_present(dclass, did)
-        {
+        let Some((level, amount)) = transform_values(t, p.len() == 16) else {
+            return;
+        };
+        (t.level, t.amount) = (level, amount);
+        let declared = |(class, id)| self.clone_up && declares(&self.caps, class, id);
+        if !declared(t.source) || !declared(t.dest) {
             return;
         }
-        match pos {
-            Some(i) => {
-                // The key matches: only the op changes, keeping the row's position.
-                self.transforms[i].op = op;
-            }
-            None => {
-                if self.transforms.len() >= TRANSFORM_MAX_ENTRIES {
-                    self.transform_full = true;
-                    return;
-                }
-                self.transforms.push(MockTransform {
-                    op,
-                    sclass,
-                    sid,
-                    dclass,
-                    did,
-                });
-            }
-        }
-    }
-
-    // Mirrors transform_field_present over RESP(CAPS): an axis when its flag is set, a button under
-    // the declared count and the box's ceiling, a key with a keyboard collection bound, media with a
-    // consumer collection.
-    fn transform_field_present(&self, cls: u8, id: u16) -> bool {
-        if !self.clone_up {
-            return false;
-        }
-        match cls {
-            CATCH_CLS_AXIS => match id {
-                0 => self.caps.mouse.has_x,
-                1 => self.caps.mouse.has_y,
-                2 => self.caps.mouse.has_wheel,
-                3 => self.caps.mouse.pan,
-                _ => false,
-            },
-            CATCH_CLS_BTN => id < self.caps.mouse.n_buttons as u16 && id < MAX_BUTTONS as u16,
-            // A keycode below 0x04 is no key, and the field is a byte wide; media usage 0 is no usage.
-            CATCH_CLS_KEY => self.caps.keyboard.n_keys > 0 && (0x04..=0xFF).contains(&id),
-            CATCH_CLS_MEDIA => self.caps.keyboard.has_consumer && id != 0,
-            _ => false,
+        let key = |t: &MockTransform| (t.source, t.dest, t.level.signum());
+        match self.transforms.iter().position(|h| key(h) == key(&t)) {
+            Some(i) => self.transforms[i] = t,
+            None if self.transforms.len() >= TRANSFORM_MAX_ENTRIES => self.transform_full = true,
+            None => self.transforms.push(t),
         }
     }
 
@@ -1197,7 +1432,7 @@ impl State {
         if pos.is_some_and(|i| self.patches[i].bytes == bytes) {
             return;
         }
-        // patch_set_put checks the bytes against the pool (less what an overwrite frees), then the
+        // The box checks the bytes against the pool (less what an overwrite frees), then the
         // entry count. Either refusal for room sets full and keeps what was stored.
         let used: usize = self
             .patches
@@ -1234,8 +1469,7 @@ impl State {
                 let changed = self.imperfect.allowed != (*allow != 0);
                 self.imperfect.allowed = *allow != 0;
                 if !self.imperfect.allowed {
-                    // Opt-off drops the consuming packet triggers and clears the rewrite table
-                    // (usbdev_set_imperfect_allowed).
+                    // Opt-off drops the consuming packet triggers and clears the rewrite table.
                     let held = self.packet_triggers.rows.len();
                     self.packet_triggers.drop_consuming();
                     let dropped =
@@ -1302,10 +1536,47 @@ impl State {
     }
 }
 
+// Which controls the clone declares, over RESP(CAPS): an axis when its flag is set, a button under the
+// declared count and the box's ceiling, a key with a keyboard collection bound, media with a consumer
+// collection, a controller's control or a light when its bit is set.
+fn declares(caps: &Caps, class: u8, id: u16) -> bool {
+    match class {
+        CATCH_CLS_AXIS => match id {
+            0 => caps.mouse.has_x,
+            1 => caps.mouse.has_y,
+            2 => caps.mouse.has_wheel,
+            3 => caps.mouse.pan,
+            _ => false,
+        },
+        CATCH_CLS_BTN => id < caps.mouse.n_buttons as u16 && id < MAX_BUTTONS as u16,
+        // A keycode below 0x04 is no key, and the field is a byte wide; media usage 0 is no usage.
+        CATCH_CLS_KEY => caps.keyboard.n_keys > 0 && (0x04..=0xFF).contains(&id),
+        CATCH_CLS_MEDIA => caps.keyboard.has_consumer && id != 0,
+        // A finger's axes are ids 2 to 5, two to a finger.
+        CLS_PAD_TOUCH if id >= 2 => pad_has(&caps.pad, class, (id - 2) / 2),
+        CLS_KEY_LIGHT => KeyLight::from_u16(id).is_some_and(|l| caps.keyboard.has_light(l)),
+        _ => pad_has(&caps.pad, class, id),
+    }
+}
+
+// Whether the controller has the control, by its bit in RESP(CAPS).
+fn pad_has(pad: &PadCaps, class: u8, id: u16) -> bool {
+    let mask = match class {
+        CLS_PAD_BTN => pad.buttons,
+        CLS_PAD_AXIS => pad.axes.into(),
+        CLS_PAD_MOTION => pad.motion.into(),
+        CLS_PAD_TOUCH => pad.touch.into(),
+        CLS_PAD_OUT => pad.outputs.into(),
+        _ => 0,
+    };
+    let named = class != CLS_PAD_BTN || PadButton::from_u16(id).is_some();
+    named && mask.checked_shr(id.into()).is_some_and(|m| m & 1 != 0)
+}
+
 fn version_payload(v: &Version) -> Vec<u8> {
     let mut p = vec![0u8, v.proto_ver, v.fw_major, v.fw_minor, v.fw_patch];
     p.extend_from_slice(&v.mac);
-    // usbdev_box_name_copy stops at CTRL_NAME_MAX, so a longer name reads back cut.
+    // The box copies at most NAME_MAX bytes, so a longer name reads back cut.
     p.extend_from_slice(&v.name.as_bytes()[..v.name.len().min(NAME_MAX)]);
     p
 }
@@ -1322,6 +1593,7 @@ fn device_info_payload(m: &DeviceInfo) -> Vec<u8> {
         DeviceKind::Unknown => 0,
         DeviceKind::Keyboard => 1,
         DeviceKind::Mouse => 2,
+        DeviceKind::Pad => 3,
     };
     let mut p = vec![2u8];
     p.extend_from_slice(&m.vid.to_le_bytes());
@@ -1330,7 +1602,7 @@ fn device_info_payload(m: &DeviceInfo) -> Vec<u8> {
     p.extend_from_slice(&m.bcd_usb.to_le_bytes());
     p.push(flags);
     p.push(kind);
-    // The reply copies at most CTRL_DEVICE_INFO_PRODUCT_MAX bytes of the product tail.
+    // The reply copies at most DEVICE_INFO_PRODUCT_MAX bytes of the product tail.
     p.extend_from_slice(&m.product.as_bytes()[..m.product.len().min(DEVICE_INFO_PRODUCT_MAX)]);
     p
 }
@@ -1372,7 +1644,7 @@ fn caps_payload(c: Caps) -> Vec<u8> {
     if c.kbd_change_driven {
         cd |= CAPS_CD_KBD;
     }
-    vec![
+    let mut p = vec![
         3u8,
         c.mouse.n_buttons,
         axis,
@@ -1380,7 +1652,13 @@ fn caps_payload(c: Caps) -> Vec<u8> {
         c.keyboard.n_keys,
         kf,
         cd,
-    ]
+        c.pad.kind.as_u8(),
+    ];
+    p.extend_from_slice(&c.pad.buttons.to_le_bytes());
+    p.extend_from_slice(&[c.pad.axes, c.pad.motion, c.pad.touch]);
+    p.extend_from_slice(&c.pad.outputs.to_le_bytes());
+    p.extend_from_slice(&c.keyboard.lights.to_le_bytes());
+    p
 }
 
 fn rate_payload(r: Rate) -> Vec<u8> {
@@ -1407,21 +1685,20 @@ fn stats_payload(s: Stats) -> Vec<u8> {
     p.extend_from_slice(&s.relay_drops.to_le_bytes());
     p.extend_from_slice(&s.session.to_le_bytes());
     p.extend_from_slice(&s.host_restarts.to_le_bytes());
+    p.extend_from_slice(&s.audio_in_drops.to_le_bytes());
+    p.extend_from_slice(&s.audio_out_drops.to_le_bytes());
     p
 }
 
 fn locks_payload(l: &Locks) -> Vec<u8> {
-    use crate::protocol::opcode::{LOCK_CLS_AXIS, LOCK_ID_ALL};
-    use crate::types::{LockScope, LockTarget};
-    // The box stops appending at RESP_LOCKS_MAXN and replies with what fit (ctrl_locks_append), so
+    // The box stops appending at RESP_LOCKS_MAXN and replies with what fit, so
     // a longer `Locks` truncates here.
     let entries = &l.entries()[..l.entries().len().min(RESP_LOCKS_MAXN)];
     let mut p = vec![6u8, entries.len() as u8];
     for e in entries {
         let (class, id) = match e.scope {
             LockScope::Blanket(class) => (class.as_u8(), LOCK_ID_ALL),
-            LockScope::Target(LockTarget::Axis(a)) => (LOCK_CLS_AXIS, a.as_u16()),
-            LockScope::Target(LockTarget::Usage(u)) => u.class_id(),
+            LockScope::Target(t) => t.class_id(),
         };
         p.push(class);
         p.extend_from_slice(&id.to_le_bytes());
@@ -1443,7 +1720,7 @@ fn catch_resp_payload(c: &CatchState) -> Vec<u8> {
         .age
         .map_or(u16::MAX, |d| d.as_millis().min(u16::MAX as u128 - 1) as u16);
     p.extend_from_slice(&age.to_le_bytes());
-    // ctrl_catch_append stops at CTRL_CATCH_MAXN, the table's size.
+    // The box stops at CATCH_MAXN, the table's size.
     let entries = &c.entries[..c.entries.len().min(CATCH_MAXN)];
     p.push(entries.len() as u8);
     for e in entries {
@@ -1508,7 +1785,7 @@ fn options_emit_payload(
     let (advertised, active) = match force_hz.filter(|hz| *hz != 0 && allowed) {
         None => (native_hz, false),
         Some(hz) => {
-            // As rate_force_binterval: a host rounds a full-speed interval down to a power of two,
+            // A host rounds a full-speed interval down to a power of two,
             // so the box advertises only those.
             let n = ((1000u32 + hz as u32 / 2) / hz as u32).min(128);
             let mut p = 1u32;
@@ -1567,13 +1844,13 @@ fn clip_status_payload(c: &ClipStatus, cfg: &ClipSettings, packets: &PacketTrigg
     p.extend_from_slice(&c.xfers.to_le_bytes());
     p.extend_from_slice(&c.xfer_errs.to_le_bytes());
     p.extend_from_slice(&c.gated.to_le_bytes());
-    // ctrl_clip_held_append stops at CTRL_CLIP_HELD_MAX, ctrl_clip_trig_append at CLIP_TRIG_MAX.
+    // The box stops at CLIP_HELD_MAX.
     let held = &c.held[..c.held.len().min(CLIP_HELD_MAX)];
     p.push(held.len() as u8);
     for u in held {
         u.push_le(&mut p);
     }
-    p.push(blanket_scope(&cfg.autolock));
+    p.extend_from_slice(&blanket_scope(&cfg.autolock).to_le_bytes());
     let flags = (if cfg.loop_ { CLIP_CFG_F_LOOP } else { 0 })
         | (if cfg.retain { CLIP_CFG_F_RETAIN } else { 0 })
         | (if cfg.finalized {
@@ -1583,17 +1860,7 @@ fn clip_status_payload(c: &ClipStatus, cfg: &ClipSettings, packets: &PacketTrigg
         })
         | (if cfg.ride { CLIP_CFG_F_RIDE } else { 0 });
     p.push(flags);
-    let triggers = &cfg.triggers[..cfg.triggers.len().min(CLIP_TRIG_MAX)];
-    p.push(triggers.len() as u8);
-    for t in triggers {
-        let (class, id) = t.on.class_id();
-        p.push(class);
-        p.extend_from_slice(&id.to_le_bytes());
-        p.push(t.edge.as_u8());
-        p.push(t.action.as_u8());
-        p.push(t.consume as u8);
-    }
-    // ctrl_clip_ptrig_append: the command that set each trigger, with the count spliced in.
+    // The command that set each trigger, with the count spliced in.
     p.push(packets.rows.len() as u8);
     for r in &packets.rows {
         p.push(r.class);
@@ -1606,7 +1873,19 @@ fn clip_status_payload(c: &ClipStatus, cfg: &ClipSettings, packets: &PacketTrigg
     p
 }
 
-// Whether the box stores the rule, mirroring rewrite_action_ok in rewrite_tab.h.
+fn clip_triggers_payload(triggers: &[ClipTrigger]) -> Vec<u8> {
+    let mut p = vec![Q_CLIP_TRIGGERS, triggers.len() as u8];
+    for t in triggers {
+        let (class, id) = t.on.class_id();
+        p.push(class);
+        p.extend_from_slice(&id.to_le_bytes());
+        p.extend_from_slice(&[t.edge.as_u8(), t.action.as_u8(), t.flags()]);
+        p.extend_from_slice(&t.level.to_le_bytes());
+    }
+    p
+}
+
+// Whether the box stores the rule.
 fn rewrite_admissible(cls: u8, action: u8, offset: u16, payload: &[u8]) -> bool {
     let ctl = cls == CATCH_CLS_CONTROL;
     let any = cls == CATCH_CLS_ANY;
@@ -1630,22 +1909,20 @@ fn rewrite_admissible(cls: u8, action: u8, offset: u16, payload: &[u8]) -> bool 
     }
 }
 
-// Which (op, class pair) a transform can take, mirroring transform_pair_ok in the firmware.
-fn transform_pair_ok(op: u8, sc: u8, si: u16, dc: u8, di: u16) -> bool {
-    // Neither op takes one field as both ends: a move needs two.
-    if sc == dc && si == di {
-        return false;
+// The level and amount the box stores, or `None` for a frame it refuses.
+fn transform_values(t: MockTransform, full: bool) -> Option<(i32, i32)> {
+    let control = |(class, id)| LockTarget::from_class_id(class, id);
+    let (source, dest) = (control(t.source)?, control(t.dest)?);
+    let op = TransformOp::from_u8(t.op)?;
+    if !op.admits(source, dest) {
+        return None;
     }
-    match op {
-        TF_SWAP => sc == CATCH_CLS_AXIS && dc == CATCH_CLS_AXIS,
-        TF_REMAP => {
-            (sc == CATCH_CLS_AXIS && dc == CATCH_CLS_AXIS)
-                || (sc == CATCH_CLS_BTN && dc == CATCH_CLS_BTN)
-                || (sc == CATCH_CLS_BTN && dc == CATCH_CLS_KEY)
-                || (sc == CATCH_CLS_BTN && dc == CATCH_CLS_MEDIA)
-        }
-        _ => false,
+    if !full {
+        return (source.kind() == dest.kind()).then(|| (0, default_amount(source, dest)));
     }
+    let given = Transform::new(op, source, dest);
+    ((t.level != 0) == given.takes_level() && (t.amount != 0) == given.takes_amount())
+        .then_some((t.level, t.amount))
 }
 
 fn transforms_resp_payload(st: &State) -> Vec<u8> {
@@ -1656,10 +1933,12 @@ fn transforms_resp_payload(st: &State) -> Vec<u8> {
     ];
     for t in &st.transforms {
         p.push(t.op);
-        p.push(t.sclass);
-        p.extend_from_slice(&t.sid.to_le_bytes());
-        p.push(t.dclass);
-        p.extend_from_slice(&t.did.to_le_bytes());
+        for (class, id) in [t.source, t.dest] {
+            p.push(class);
+            p.extend_from_slice(&id.to_le_bytes());
+        }
+        p.extend_from_slice(&t.level.to_le_bytes());
+        p.extend_from_slice(&t.amount.to_le_bytes());
     }
     p
 }
@@ -1755,20 +2034,89 @@ fn motion_event_payload(ts_us: u32, dx: i16, dy: i16, dz: i16, dpan: i16) -> Vec
 
 fn usage_event_payload(
     ts_us: u32,
+    clock: ClockDomain,
     class: Class,
     direction: Direction,
     usages: &[Usage],
 ) -> Vec<u8> {
-    // ctrl_usage_append stops at CTRL_USAGE_EVENT_MAX.
+    // The box stops at USAGE_EVENT_MAX.
     let usages = &usages[..usages.len().min(USAGE_EVENT_MAX)];
     let mut p = Vec::with_capacity(8 + 3 * usages.len());
     p.extend_from_slice(&ts_us.to_le_bytes());
-    p.push(0); // clk: host chip, as for motion
+    p.push(clock_byte(clock));
     p.push(class.as_u8());
     p.push(direction.as_u8());
     p.push(usages.len() as u8);
     for u in usages {
         u.push_le(&mut p);
+    }
+    p
+}
+
+fn clock_byte(clock: ClockDomain) -> u8 {
+    match clock {
+        ClockDomain::HostChip => 0,
+        ClockDomain::DeviceChip => 1,
+    }
+}
+
+// A PAD_EVENT ahead of its data (§4.19). `id` is one byte here.
+fn pad_event_header(ts_us: u32, clock: ClockDomain, class: u8, id: u16) -> Vec<u8> {
+    let mut p = Vec::with_capacity(31);
+    p.extend_from_slice(&ts_us.to_le_bytes());
+    p.extend_from_slice(&[clock_byte(clock), class, id as u8]);
+    p
+}
+
+fn pad_axes_payload(e: &PadAxisEvent) -> Vec<u8> {
+    let mut p = pad_event_header(e.ts_us, e.clock, CLS_PAD_AXIS, 0);
+    for v in [e.left_x, e.left_y, e.right_x, e.right_y] {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [e.left_trigger, e.right_trigger] {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    p
+}
+
+fn pad_motion_payload(e: &PadMotionEvent) -> Vec<u8> {
+    let mut p = pad_event_header(e.ts_us, e.clock, CLS_PAD_MOTION, 0);
+    let axes = [
+        e.gyro_x, e.gyro_y, e.gyro_z, e.accel_x, e.accel_y, e.accel_z,
+    ];
+    for v in axes {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    p
+}
+
+fn pad_touch_payload(e: &PadTouchEvent) -> Vec<u8> {
+    let mut p = pad_event_header(e.ts_us, e.clock, CLS_PAD_TOUCH, e.finger.as_u16());
+    p.push(e.down as u8);
+    p.extend_from_slice(&e.at.x.to_le_bytes());
+    p.extend_from_slice(&e.at.y.to_le_bytes());
+    p
+}
+
+fn pad_output_payload(e: &PadOutputEvent) -> Vec<u8> {
+    let mut p = pad_event_header(e.ts_us, e.clock, CLS_PAD_OUT, e.output().as_u16());
+    match e.value {
+        PadOutputValue::Motor {
+            level, duration, ..
+        } => {
+            let ms = duration.map_or(PAD_MOTOR_MS_HELD, |d| {
+                d.as_millis().min(u128::from(PAD_MOTOR_MS_HELD - 1)) as u16
+            });
+            p.extend_from_slice(&level.to_le_bytes());
+            p.extend_from_slice(&ms.to_le_bytes());
+        }
+        PadOutputValue::Haptic { peak, .. } => p.extend_from_slice(&peak.to_le_bytes()),
+        PadOutputValue::Effect { effect: f, .. } => {
+            p.extend_from_slice(&[f.kind.as_u8(), f.start, f.end, f.strength, f.hz]);
+            p.extend_from_slice(&f.raw);
+        }
+        PadOutputValue::Colour(Rgb(r, g, b)) => p.extend_from_slice(&[r, g, b]),
+        PadOutputValue::Player(v) | PadOutputValue::Mute(v) | PadOutputValue::Guide(v) => p.push(v),
     }
     p
 }
@@ -1924,14 +2272,14 @@ impl MockBox {
                 seq,
                 payload: payload.to_vec(),
             });
-            // The first frame after a boot is replied to after a hello (ctrl_link's first contact).
+            // The first frame after a boot is replied to after a hello.
             let mut lead = Vec::new();
             if !st.pc_seen {
                 st.pc_seen = true;
                 lead = encode(FrameType::Resp, 0, &version_payload(&st.version)).expect("fits");
             }
             st.advance(std::time::Instant::now());
-            // A command may set session state: marked before it runs and again after (ctrl_cmd.c). A
+            // A command may set session state: marked before it runs and again after. A
             // RESET releases everything, so it marks nothing.
             let command = ty != FrameType::Query && ty != FrameType::Reset;
             #[cfg(test)]
@@ -1951,12 +2299,13 @@ impl MockBox {
             }
             match ty {
                 FrameType::Lock => st.apply_lock_frame(payload),
+                FrameType::Catch => st.apply_catch_frame(payload),
                 FrameType::Option => st.apply_option_frame(payload),
                 FrameType::Rewrite => st.apply_rewrite_frame(payload),
                 FrameType::Patch => st.apply_patch_frame(payload),
                 FrameType::Transform => st.apply_transform_frame(payload),
                 FrameType::ClipTrigger => st.apply_clip_trigger_frame(payload),
-                // The ring takes an append once a clone is up (clip_clock_ready), and CLEAR empties it.
+                // The ring takes an append once a clone is up, and CLEAR empties it.
                 FrameType::ClipAppend if st.clone_up => {
                     st.clip.total = st.clip.total.saturating_add(payload.len() as u32);
                 }
@@ -1965,11 +2314,12 @@ impl MockBox {
                     st.clip.played = 0;
                     st.clip.state = ClipState::Idle;
                 }
-                // RESET clears every lock along with the injection, as input_reset does. The bearing
+                // RESET clears every lock along with the injection. The bearing
                 // option is NVS-backed and survives it. The rewrite table clears too (§3.14).
                 // A short frame does nothing, the way the box gates every command on its length.
                 FrameType::Reset if !payload.is_empty() => {
                     st.table = LockTable::default();
+                    st.clear_catch();
                     if !st.rewrites.is_empty() {
                         st.rewrites.clear();
                         st.rewrite_gen = st.rewrite_gen.wrapping_add(1);
@@ -2036,7 +2386,7 @@ impl MockBox {
                             encode(FrameType::Resp, seq, &[1, f[0], f[1]]).expect("resp fits")
                         }
                         Some(2) => {
-                            // With no clone the identity reads all-zero, as usbdev_clone_info leaves it.
+                            // With no clone the identity reads all-zero.
                             let info = if st.clone_up {
                                 st.device_info.clone()
                             } else {
@@ -2046,7 +2396,7 @@ impl MockBox {
                                 .expect("resp fits")
                         }
                         Some(3) => {
-                            // With no clone every field reads zero, as usbdev_clone_caps leaves them.
+                            // With no clone every field reads zero.
                             let caps = if st.clone_up {
                                 st.caps
                             } else {
@@ -2066,8 +2416,10 @@ impl MockBox {
                                 .unwrap_or_else(|| st.table.pack(st.bearing.mode));
                             encode(FrameType::Resp, seq, &locks_payload(&locks)).expect("resp fits")
                         }
-                        Some(7) => encode(FrameType::Resp, seq, &catch_resp_payload(&st.catch))
-                            .expect("resp fits"),
+                        Some(7) => {
+                            encode(FrameType::Resp, seq, &catch_resp_payload(&st.catch_state()))
+                                .expect("resp fits")
+                        }
                         Some(9) => match payload.get(1).copied() {
                             Some(OPT_IMPERFECT) => encode(
                                 FrameType::Resp,
@@ -2160,6 +2512,12 @@ impl MockBox {
                         .expect("resp fits"),
                         Some(16) => encode(FrameType::Resp, seq, &transforms_resp_payload(&st))
                             .expect("resp fits"),
+                        Some(17) => encode(
+                            FrameType::Resp,
+                            seq,
+                            &clip_triggers_payload(&st.clip_triggers),
+                        )
+                        .expect("resp fits"),
                         _ => Vec::new(),
                     }
                 } else {
@@ -2228,6 +2586,14 @@ impl MockBox {
         self
     }
 
+    /// Set the controller half of the [`Caps`] reply to `QUERY(CAPS)` (builder style). The mock's locks and
+    /// transforms on one of its controls need that control's bit set here.
+    #[must_use]
+    pub fn with_pad_caps(self, pad: PadCaps) -> Self {
+        self.state.lock().caps.pad = pad;
+        self
+    }
+
     /// Set the [`Rate`] reply to `QUERY(RATE)` (builder style).
     #[must_use]
     pub fn with_rate(self, rate: Rate) -> Self {
@@ -2259,7 +2625,7 @@ impl MockBox {
     /// Set the [`CatchState`] reply to `QUERY(CATCH)` (builder style).
     #[must_use]
     pub fn with_catch_state(self, catch: CatchState) -> Self {
-        self.state.lock().catch = catch;
+        self.state.lock().catch = Some(catch);
         self
     }
 
@@ -2445,6 +2811,19 @@ impl MockBox {
         self.state.lock().script_clip_settings(settings);
     }
 
+    /// Set the triggers `QUERY(CLIP_TRIGGERS)` reads (builder style), up to
+    /// [`CLIP_TRIG_MAX`](crate::CLIP_TRIG_MAX). [`bind`](crate::ClipHandle::bind) adds to them.
+    #[must_use]
+    pub fn with_clip_triggers(self, triggers: Vec<ClipTrigger>) -> Self {
+        self.state.lock().script_clip_triggers(triggers);
+        self
+    }
+
+    /// Update the triggers `QUERY(CLIP_TRIGGERS)` reads in place.
+    pub fn set_clip_triggers(&self, triggers: Vec<ClipTrigger>) {
+        self.state.lock().script_clip_triggers(triggers);
+    }
+
     /// Run one packet through the packet triggers, as the box does for a packet crossing `class` at
     /// `id` in `direction`. The most specific trigger that `head` matches counts the packet in
     /// `hits`. Returns that trigger's action and whether it consumes the packet. The action is `None`
@@ -2564,8 +2943,8 @@ impl MockBox {
 
     /// Push a `LOG` line as if from the box; it surfaces on `logs()`.
     pub fn push_log(&self, level: LogLevel, text: &str) {
-        // The only bound on LOG text is the frame's, less the level byte (emit_log_frame's 160-byte
-        // buffer is one emitter's). Cut in bytes, as the box copies; a split char decodes lossily.
+        // The only bound on LOG text is the frame's, less the level byte.
+        // Cut in bytes, as the box copies; a split char decodes lossily.
         let n = text.len().min(crate::protocol::opcode::MAX_PAYLOAD - 1);
         let mut payload = Vec::with_capacity(1 + n);
         payload.push(level.as_u8());
@@ -2601,23 +2980,21 @@ impl MockBox {
     ) {
         let mut p = Vec::with_capacity(12 + bytes.len());
         p.extend_from_slice(&ts_us.to_le_bytes());
-        p.push(match clock {
-            ClockDomain::HostChip => 0,
-            ClockDomain::DeviceChip => 1,
-        });
+        p.push(clock_byte(clock));
         p.push(class.as_u8());
         p.extend_from_slice(&id.to_le_bytes());
         p.push(direction.as_u8());
         p.push(flags);
         p.extend_from_slice(&true_len.to_le_bytes());
-        // ctrl_pack_traffic_event cuts the copy at CTRL_TRAFFIC_DATA_MAX; `true_len` keeps the
+        // The box cuts the copy at TRAFFIC_DATA_MAX; `true_len` keeps the
         // pre-cut length, so a truncated capture describes itself.
         p.extend_from_slice(&bytes[..bytes.len().min(TRAFFIC_DATA_MAX)]);
         self.transport.push_frame(FrameType::TrafficEvent, seq, &p);
     }
 
     /// Push a `USAGE_EVENT` (held-usage snapshot); surfaces as
-    /// [`CatchEvent::Usages`](crate::CatchEvent). `ts_us` is the raw wire timestamp, as for
+    /// [`CatchEvent::Usages`](crate::CatchEvent). A subscription starts with the state the last push of each
+    /// class left, stamped 0. `ts_us` is the raw wire timestamp, as for
     /// [`push_motion`](Self::push_motion). `class` travels in the frame, so a test can push the empty
     /// snapshot (release of the last held usage) and still name its class. `direction` is the edge
     /// that produced it: the subscribed set grew or shrank.
@@ -2629,11 +3006,57 @@ impl MockBox {
         direction: Direction,
         usages: &[Usage],
     ) {
+        self.hold(class, usages);
+        // The PC sets a keyboard's lights, so the device chip stamps them.
+        let clock = match class {
+            Class::KeyLight => ClockDomain::DeviceChip,
+            _ => ClockDomain::HostChip,
+        };
         self.transport.push_frame(
             FrameType::UsageEvent,
             seq,
-            &usage_event_payload(ts_us, class, direction, usages),
+            &usage_event_payload(ts_us, clock, class, direction, usages),
         );
+    }
+
+    // What the real device holds from now on, with no event.
+    pub(crate) fn hold(&self, class: Class, usages: &[Usage]) {
+        let mut st = self.state.lock();
+        st.native.usages.insert(class, usages.to_vec());
+    }
+
+    /// Push a `PAD_EVENT` with a controller's sticks and triggers; surfaces as
+    /// [`CatchEvent::PadAxes`](crate::CatchEvent).
+    pub fn push_pad_axes(&self, seq: u8, event: PadAxisEvent) {
+        self.state.lock().native.axes = Some(event);
+        self.push_pad(seq, &pad_axes_payload(&event));
+    }
+
+    /// Push a `PAD_EVENT` with a controller's gyro and accelerometer; surfaces as
+    /// [`CatchEvent::PadMotion`](crate::CatchEvent).
+    pub fn push_pad_motion(&self, seq: u8, event: PadMotionEvent) {
+        self.push_pad(seq, &pad_motion_payload(&event));
+    }
+
+    /// Push a `PAD_EVENT` with a finger's contact and position; surfaces as
+    /// [`CatchEvent::PadTouch`](crate::CatchEvent). The box sends a snapshot as well when the contact
+    /// changes: [`push_usages`](Self::push_usages) with [`Class::PadTouch`].
+    pub fn push_pad_touch(&self, seq: u8, event: PadTouchEvent) {
+        let id = event.finger.as_u16();
+        self.state.lock().native.touch.insert(id, event);
+        self.push_pad(seq, &pad_touch_payload(&event));
+    }
+
+    /// Push a `PAD_EVENT` with an output the PC set; surfaces as
+    /// [`CatchEvent::PadOutput`](crate::CatchEvent).
+    pub fn push_pad_output(&self, seq: u8, event: PadOutputEvent) {
+        let id = event.output().as_u16();
+        self.state.lock().native.outputs.insert(id, event);
+        self.push_pad(seq, &pad_output_payload(&event));
+    }
+
+    fn push_pad(&self, seq: u8, payload: &[u8]) {
+        self.transport.push_frame(FrameType::PadEvent, seq, payload);
     }
 
     /// Every reply frame the mock sent, decoded, in order: the command log omits replies, and the

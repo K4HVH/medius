@@ -79,6 +79,7 @@ pub(crate) fn validate_raw_direction(direction: Direction) -> Result<()> {
         d if d.is_relative() => Err(Error::RelativeDirection {
             direction: d,
             what: "raw endpoint",
+            takes: "IN or OUT",
         }),
         d => Err(Error::RawDirection { direction: d }),
     }
