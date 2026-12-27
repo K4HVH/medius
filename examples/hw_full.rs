@@ -910,8 +910,7 @@ mod linux {
 
         {
             // SCALE: a Both scale means the same with or without a live bearing, so the box stores it
-            // on the fixed pair and leaves the relative pair passing. Only the box can say which of
-            // the four slots took the one number sent.
+            // on the fixed pair, leaves the relative pair passing, and lists it once.
             let dev = device.as_ref().unwrap();
             let _ = dev.reset();
             let _ = dev.scale(Axis::X, Direction::Both, 50);
@@ -923,7 +922,8 @@ mod linux {
                         && l.scale_of(Axis::X, Direction::Negative) == 50
                         && l.scale_of(Axis::X, Direction::With) == medius::LOCK_SCALE_PASS
                         && l.scale_of(Axis::X, Direction::Against) == medius::LOCK_SCALE_PASS
-                        && l.entries().len() == 2
+                        && l.entries().len() == 1
+                        && l.entries()[0].direction == Direction::Both
                 })
                 .unwrap_or(false);
             // and an unlock is total: it reaches the relative pair too
@@ -977,8 +977,8 @@ mod linux {
         }
 
         {
-            // LOCK: the key blanket honours its direction, one blanket per edge, reported as the edges
-            // it blocks, never as a Both the box does not hold.
+            // LOCK: the key blanket honours its direction, and reads back as the edges it blocks: Both
+            // once the two are locked.
             let dev = device.as_ref().unwrap();
             let _ = dev.reset();
             let _ = dev.lock_all(Blanket::Keys, Direction::Positive);
@@ -993,7 +993,7 @@ mod linux {
                     .unwrap_or_default()
             };
             let k_ok = dirs(&press_only) == vec![Direction::Positive]
-                && dirs(&both_edges) == vec![Direction::Positive, Direction::Negative]
+                && dirs(&both_edges) == vec![Direction::Both]
                 && dirs(&release_only) == vec![Direction::Negative];
             check(
                 "lock: key blanket reports the edges it blocks",
@@ -1070,8 +1070,8 @@ mod linux {
 
         {
             // LOCK safety: RESET clears every lock; the keepalive keeps a lock while the client runs,
-            // and the firmware clears it only on real control-PC silence (a crash). A Both lock is two
-            // entries, one per fixed sign; the relative pair stays at a full pass, unreported.
+            // and the firmware clears it only on real control-PC silence (a crash). A Both lock is one
+            // entry.
             let dev = device.as_ref().unwrap();
             let _ = dev.lock(Axis::Y, Direction::Both);
             let _ = dev.reset();
@@ -1084,7 +1084,7 @@ mod linux {
             let _ = dev.reset();
             check(
                 "lock: reset + keepalive holds",
-                after_reset == 0 && before == 2 && after_hold == 2,
+                after_reset == 0 && before == 1 && after_hold == 1,
                 format!(
                     "reset->{after_reset} locks; y-lock {before}, held across 1.4s {after_hold}"
                 ),
